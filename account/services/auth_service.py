@@ -216,15 +216,20 @@ class AuthService:
             dict: Result with tokens and session info
         """
         try:
-            # Generate JWT tokens
-            tokens = JWTService.generate_tokens(user)
-
-            # Create session
+            # Create session first
             session = SessionService.create_session(
                 user=user,
-                refresh_token=tokens['refresh'],
+                refresh_token="",
                 request=request
             )
+
+            # Generate JWT tokens with session_id claim
+            tokens = JWTService.generate_tokens(user, session_id=session.usersession_id)
+
+            # Link refresh token hash to session
+            from account.models import UserSession
+            session.refresh_token_hash = UserSession.hash_refresh_token(tokens['refresh'])
+            session.save(update_fields=['refresh_token_hash'])
 
             # Record successful login
             device_info = SessionService._extract_device_info(
@@ -552,6 +557,12 @@ class AuthService:
             if phone_number:
                 user.phone_number = phone_number
                 user.save(update_fields=['phone_number'])
+                try:
+                    if hasattr(user, 'profile') and user.profile:
+                        user.profile.phone_number = phone_number
+                        user.profile.save(update_fields=['phone_number'])
+                except Exception:
+                    pass
 
             # Assign pending status (already done by create_user, but ensure it)
             pending_status = UserStatus.objects.get(slug='pending')

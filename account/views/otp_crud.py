@@ -1,5 +1,6 @@
-from django.db.models import Q
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -124,12 +125,31 @@ class OTPListView(APIView):
             )
 
         # ----------------------------------------------------
-        # Filter by used status
+        # Filter by OTP status (supports new `status` and legacy `is_used`)
         # ----------------------------------------------------
 
+        status_param = request.query_params.get("status")
         is_used = request.query_params.get("is_used")
-        if is_used and is_used.strip():
-            otps = otps.filter(is_used=is_used.lower() == "true")
+        now = timezone.now()
+
+        resolved_status = None
+        if status_param and status_param.strip():
+            resolved_status = status_param.strip().lower()
+        elif is_used and is_used.strip():
+            resolved_status = {"true": "used", "false": "pending"}.get(is_used.strip().lower())
+
+        status_filters = {
+            "used": Q(used_at__isnull=False),
+            "failed": Q(used_at__isnull=True) & (
+                Q(attempts__gte=F("purpose__max_attempts"))
+                | Q(is_used=True, attempts__gt=0, expires_at__gt=now)
+            ),
+            "expired": Q(used_at__isnull=True, attempts__lt=F("purpose__max_attempts"), expires_at__lte=now),
+            "invalidated": Q(used_at__isnull=True, is_used=True, attempts=0, expires_at__gt=now),
+            "pending": Q(used_at__isnull=True, is_used=False, attempts__lt=F("purpose__max_attempts"), expires_at__gt=now),
+        }
+        if resolved_status in status_filters:
+            otps = otps.filter(status_filters[resolved_status])
 
         # ----------------------------------------------------
         # Filter by purpose

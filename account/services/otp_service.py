@@ -51,11 +51,12 @@ class OTPService:
                     'can_resend_after': int(cooldown_remaining)
                 }
         
-        # Invalidate previous OTPs for the same purpose
+        # Invalidate previous active OTPs for the same purpose
         OTP.objects.filter(
             user=user,
             purpose__slug=purpose_slug,
-            is_used=False
+            is_used=False,
+            expires_at__gt=timezone.now(),
         ).update(is_used=True)
         
         # Generate OTP code

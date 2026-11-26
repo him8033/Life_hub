@@ -1,3 +1,5 @@
+import re
+
 from django.contrib.auth.password_validation import (
     validate_password
 )
@@ -61,6 +63,35 @@ class UserEditSerializer(serializers.ModelSerializer):
             "confirm_password",
             "send_email",
         ]
+
+    def validate_first_name(self, value):
+        if value:
+            value = value.strip()
+            if len(value) < 2:
+                raise serializers.ValidationError("First name must be at least 2 characters.")
+            if len(value) > 50:
+                raise serializers.ValidationError("First name must be 50 characters or less.")
+            if not re.match(r"^[a-zA-Z\s]+$", value):
+                raise serializers.ValidationError("First name can only contain letters and spaces.")
+        return value
+
+    def validate_last_name(self, value):
+        if value:
+            value = value.strip()
+            if len(value) < 2:
+                raise serializers.ValidationError("Last name must be at least 2 characters.")
+            if len(value) > 50:
+                raise serializers.ValidationError("Last name must be 50 characters or less.")
+            if not re.match(r"^[a-zA-Z\s]+$", value):
+                raise serializers.ValidationError("Last name can only contain letters and spaces.")
+        return value
+
+    def validate_phone_number(self, value):
+        if value:
+            value = value.strip()
+            if not re.match(r"^[6-9]\d{9}$", value):
+                raise serializers.ValidationError("Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.")
+        return value
 
     def validate(self, attrs):
         new_password = attrs.get("new_password")
@@ -255,11 +286,11 @@ class AdminUserCreateSerializer(serializers.Serializer):
     )
 
     phone_number = serializers.CharField(
-        max_length=15,
+        max_length=10,
         required=False,
         allow_blank=True,
         default="",
-        help_text="User phone number"
+        help_text="User phone number (10-digit Indian mobile number)"
     )
 
     password = serializers.CharField(
@@ -284,6 +315,35 @@ class AdminUserCreateSerializer(serializers.Serializer):
         default=False,
         help_text="Send welcome email to the user"
     )
+
+    def validate_first_name(self, value):
+        if value:
+            value = value.strip()
+            if len(value) < 2:
+                raise serializers.ValidationError("First name must be at least 2 characters.")
+            if len(value) > 50:
+                raise serializers.ValidationError("First name must be 50 characters or less.")
+            if not re.match(r"^[a-zA-Z\s]+$", value):
+                raise serializers.ValidationError("First name can only contain letters and spaces.")
+        return value
+
+    def validate_last_name(self, value):
+        if value:
+            value = value.strip()
+            if len(value) < 2:
+                raise serializers.ValidationError("Last name must be at least 2 characters.")
+            if len(value) > 50:
+                raise serializers.ValidationError("Last name must be 50 characters or less.")
+            if not re.match(r"^[a-zA-Z\s]+$", value):
+                raise serializers.ValidationError("Last name can only contain letters and spaces.")
+        return value
+
+    def validate_phone_number(self, value):
+        if value:
+            value = value.strip()
+            if not re.match(r"^[6-9]\d{9}$", value):
+                raise serializers.ValidationError("Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.")
+        return value
 
     def validate(self, attrs):
         # Validate password match
@@ -371,6 +431,9 @@ class AdminUserCreateSerializer(serializers.Serializer):
         return {
             "user_id": result["user"].user_id,
             "email": result["user"].email,
+            "first_name": result["user"].first_name,
+            "last_name": result["user"].last_name,
+            "phone_number": result["user"].phone_number,
             "status": result["user"].status.slug if result["user"].status else "pending",
             "roles": list(result["user"].roles.values_list("slug", flat=True)),
             "message": "User created successfully with pending status"

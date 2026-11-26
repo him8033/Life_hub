@@ -15,3 +15,4 @@ from .password_reset_token import PasswordResetToken
 # Keep existing models
 from .user_profile import UserProfile
 from .user_social_link import UserSocialLink
+from .email_template import EmailTemplate

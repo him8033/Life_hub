@@ -87,13 +87,34 @@ class OTP(models.Model):
         """Verify if the provided code matches the stored hash."""
         return self.code_hash == self.hash_code(code)
     
-    def is_expired(self):
+    def is_expired(self, now=None):
         """Check if OTP has expired."""
-        return timezone.now() > self.expires_at
+        current_time = now or timezone.now()
+        return current_time >= self.expires_at
     
     def can_attempt(self):
         """Check if user can still attempt verification."""
         return self.attempts < self.purpose.max_attempts and not self.is_used and not self.is_expired()
+
+    def get_status(self, now=None):
+        """
+        Return the OTP lifecycle status:
+        - 'used': verified successfully (used_at is stamped)
+        - 'failed': incorrect OTP exhausted max_attempts or invalidated after wrong attempt
+        - 'expired': unverified and passed expires_at
+        - 'invalidated': superseded before expiry with zero attempts
+        - 'pending': active and awaiting verification
+        """
+        if self.used_at is not None:
+            return 'used'
+        max_attempts = self.purpose.max_attempts if self.purpose_id else 3
+        if self.attempts >= max_attempts:
+            return 'failed'
+        if self.is_expired(now=now):
+            return 'expired'
+        if self.is_used:
+            return 'failed' if self.attempts > 0 else 'invalidated'
+        return 'pending'
     
     def __str__(self):
         return f"OTP for {self.user.email} - {self.purpose.name}"

@@ -367,6 +367,57 @@ class UserDetailView(APIView):
 
 
 # ============================================================
+# USER ANALYTICS
+# ============================================================
+
+
+class UserAnalyticsView(APIView):
+    """
+    Admin API for retrieving comprehensive analytics for a user:
+    - User identity & verification summary
+    - Login activity & success/failure breakdown
+    - Active sessions & recent session history
+    - Security overview (OTP stats, social accounts)
+    """
+
+    renderer_classes = [UserRenderer]
+    permission_classes = [IsAuthenticated]
+
+    def get(
+        self,
+        request,
+        user_id,
+    ):
+        permission_error = check_permission(
+            request.user,
+            "user.view",
+        )
+
+        if permission_error:
+            return permission_error
+
+        user = get_object_or_404(
+            User.objects.select_related("status", "profile").prefetch_related(
+                "user_roles__role",
+                "social_accounts__provider",
+            ),
+            user_id=user_id,
+        )
+
+        from account.services.user_analytics_service import UserAnalyticsService
+
+        analytics_data = UserAnalyticsService.get_user_analytics(user)
+
+        return Response(
+            {
+                "message": "User analytics retrieved successfully",
+                "data": analytics_data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+# ============================================================
 # USER EDIT
 # ============================================================
 
@@ -671,6 +722,14 @@ class UserEditView(APIView):
                 user.save(
                     update_fields=update_fields
                 )
+
+                if "phone_number" in validated_data:
+                    try:
+                        if hasattr(user, 'profile') and user.profile:
+                            user.profile.phone_number = validated_data["phone_number"]
+                            user.profile.save(update_fields=['phone_number'])
+                    except Exception:
+                        pass
 
             # ------------------------------------------------
             # Role update

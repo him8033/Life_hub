@@ -688,6 +688,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "email",
             "first_name",
             "last_name",
+            "phone_number",
             "roles",
             "status",
             "email_verified",

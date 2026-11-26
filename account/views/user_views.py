@@ -43,6 +43,7 @@ class UserRegistrationView(APIView):
             ↓
         Account activated
     """
+    authentication_classes = []
 
     renderer_classes = [UserRenderer]
     permission_classes = [AllowAny]
@@ -83,6 +84,7 @@ class UserLoginView(APIView):
     """
     Login user and generate JWT tokens.
     """
+    authentication_classes = []
 
     renderer_classes = [UserRenderer]
     permission_classes = [AllowAny]
@@ -170,6 +172,7 @@ class OTPVerificationView(APIView):
         - email_verification
         - forgot_password
     """
+    authentication_classes = []
 
     renderer_classes = [UserRenderer]
     permission_classes = [AllowAny]
@@ -282,6 +285,7 @@ class OTPResendView(APIView):
     """
     Resend OTP.
     """
+    authentication_classes = []
 
     renderer_classes = [UserRenderer]
     permission_classes = [AllowAny]
@@ -324,6 +328,7 @@ class PasswordForgotView(APIView):
     Request password reset OTP.
     Returns a JWT token for the next step.
     """
+    authentication_classes = []
 
     renderer_classes = [UserRenderer]
     permission_classes = [AllowAny]
@@ -367,6 +372,7 @@ class PasswordResetView(APIView):
     """
     Reset password after OTP verification.
     """
+    authentication_classes = []
 
     renderer_classes = [UserRenderer]
     permission_classes = [AllowAny]
@@ -471,11 +477,69 @@ class UserProfileView(APIView):
 
 class UserTokenRefreshView(TokenRefreshView):
     """
-    Refresh JWT access token.
+    Refresh JWT access token and validate active user session.
     """
+    authentication_classes = []
 
     serializer_class = TokenRefreshSerializer
     renderer_classes = [UserRenderer]
+
+    def post(self, request, *args, **kwargs):
+        refresh_token = request.data.get('refresh')
+        session = None
+
+        if refresh_token:
+            from account.models import UserSession
+            token_hash = UserSession.hash_refresh_token(refresh_token)
+            session = UserSession.objects.filter(refresh_token_hash=token_hash).first()
+
+            if session:
+                if session.is_revoked() or not session.is_active:
+                    return Response(
+                        {
+                            "message": "Session has been revoked by an administrator",
+                            "errors": {
+                                "non_field_errors": ["Session has been revoked by an administrator"]
+                            },
+                            "data": {
+                                "is_valid": False,
+                                "reason": "revoked",
+                            },
+                        },
+                        status=status.HTTP_401_UNAUTHORIZED,
+                    )
+                if session.is_expired():
+                    return Response(
+                        {
+                            "message": "Session has expired",
+                            "errors": {
+                                "non_field_errors": ["Session has expired"]
+                            },
+                            "data": {
+                                "is_valid": False,
+                                "reason": "expired",
+                            },
+                        },
+                        status=status.HTTP_401_UNAUTHORIZED,
+                    )
+
+        response = super().post(request, *args, **kwargs)
+
+        # On successful refresh, update session activity and token hash
+        if response.status_code == status.HTTP_200_OK and session:
+            from django.utils import timezone
+            session.last_activity_at = timezone.now()
+
+            # Check if SimpleJWT rotated the refresh token
+            new_refresh = response.data.get('refresh') if isinstance(response.data, dict) else None
+            if new_refresh:
+                from account.models import UserSession
+                session.refresh_token_hash = UserSession.hash_refresh_token(new_refresh)
+                session.save(update_fields=['last_activity_at', 'refresh_token_hash'])
+            else:
+                session.save(update_fields=['last_activity_at'])
+
+        return response
 
 
 # ============================================================
@@ -552,6 +616,7 @@ class SocialLoginView(APIView):
     """
     Social login endpoint (Google / GitHub).
     """
+    authentication_classes = []
 
     permission_classes = [AllowAny]
     renderer_classes = [UserRenderer]

@@ -1,5 +1,6 @@
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -125,12 +126,26 @@ class UserSessionListView(APIView):
             )
 
         # ----------------------------------------------------
-        # Filter by active status
+        # Filter by session status
         # ----------------------------------------------------
 
+        status_param = request.query_params.get("status")
         is_active = request.query_params.get("is_active")
-        if is_active and is_active.strip():
-            sessions = sessions.filter(is_active=is_active.lower() == "true")
+        now = timezone.now()
+
+        resolved_status = None
+        if status_param and status_param.strip():
+            resolved_status = status_param.strip().lower()
+        elif is_active and is_active.strip():
+            resolved_status = {"true": "active", "false": "revoked"}.get(is_active.strip().lower())
+
+        status_filters = {
+            "active": Q(is_active=True, revoked_at__isnull=True, expires_at__gt=now),
+            "expired": Q(is_active=True, revoked_at__isnull=True, expires_at__lte=now),
+            "revoked": Q(is_active=False) | Q(revoked_at__isnull=False),
+        }
+        if resolved_status in status_filters:
+            sessions = sessions.filter(status_filters[resolved_status])
 
         # ----------------------------------------------------
         # Ordering

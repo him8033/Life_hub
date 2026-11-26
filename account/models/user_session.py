@@ -124,6 +124,14 @@ class UserSession(models.Model):
     def is_revoked(self):
         """Check if session has been revoked."""
         return self.revoked_at is not None
+
+    def get_status(self):
+        """Return the tri-state session lifecycle status: active, revoked, or expired."""
+        if self.is_revoked() or not self.is_active:
+            return 'revoked'
+        if self.is_expired():
+            return 'expired'
+        return 'active'
     
     def revoke(self, reason=None):
         """Revoke the session."""

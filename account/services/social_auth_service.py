@@ -287,15 +287,20 @@ class SocialAuthService:
             dict: Result with tokens and session info
         """
         try:
-            # Generate JWT tokens
-            tokens = JWTService.generate_tokens(user)
-            
-            # Create session
+            # Create session first
             session = SessionService.create_session(
                 user=user,
-                refresh_token=tokens['refresh'],
+                refresh_token="",
                 request=request
             )
+
+            # Generate JWT tokens with session_id claim
+            tokens = JWTService.generate_tokens(user, session_id=session.usersession_id)
+
+            # Link refresh token hash to session
+            from account.models import UserSession
+            session.refresh_token_hash = UserSession.hash_refresh_token(tokens['refresh'])
+            session.save(update_fields=['refresh_token_hash'])
             
             # Record successful login
             device_info = SessionService._extract_device_info(request) if request else {}

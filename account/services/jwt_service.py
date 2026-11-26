@@ -13,17 +13,21 @@ class JWTService:
     """
 
     @staticmethod
-    def generate_tokens(user):
+    def generate_tokens(user, session_id=None):
         """
         Generate JWT access and refresh tokens for a user.
 
         Args:
             user: User instance
+            session_id: Optional session identifier to embed in claims
 
         Returns:
             dict: Dictionary containing access and refresh tokens
         """
         refresh = RefreshToken.for_user(user)
+        if session_id:
+            refresh['session_id'] = session_id
+            refresh.access_token['session_id'] = session_id
 
         return {
             'refresh': str(refresh),

@@ -127,3 +127,13 @@ class LoginHistoryAdmin(admin.ModelAdmin):
     list_filter = ["login_method", "success", "created_at"]
     search_fields = ["user__email", "ip_address", "loginhistory_id"]
     readonly_fields = ["loginhistory_id", "created_at"]
+
+
+from account.models import EmailTemplate
+
+@admin.register(EmailTemplate)
+class EmailTemplateAdmin(admin.ModelAdmin):
+    list_display = ["id", "emailtemplate_id", "name", "slug", "subject", "is_active", "created_at"]
+    list_filter = ["is_active", "created_at"]
+    search_fields = ["name", "slug", "subject", "emailtemplate_id"]
+    readonly_fields = ["emailtemplate_id", "created_at", "updated_at"]

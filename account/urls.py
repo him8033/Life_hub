@@ -2,6 +2,15 @@
 
 from django.urls import path
 
+# ============================================================
+# DASHBOARD ANALYTICS VIEW
+# ============================================================
+
+from account.views.dashboard_analytics import (
+    DashboardAnalyticsView,
+    MyDashboardAnalyticsView,
+)
+
 # =========================
 # AUTH VIEWS
 # =========================
@@ -29,6 +38,7 @@ from account.views.user_crud import (
     UserCreateView,
     UserListView,
     UserDetailView,
+    UserAnalyticsView,
     UserEditView,
     UserStatusUpdateView,
     UserDeleteView,
@@ -181,7 +191,32 @@ from account.views.user_social_link import (
     UserSocialLinkDeleteAPIView
 )
 
+
+# ============================================================
+# EMAIL TEMPLATE MANAGEMENT VIEWS
+# ============================================================
+
+from account.views.email_template_crud import (
+    EmailTemplateCreateView,
+    EmailTemplateListView,
+    EmailTemplateDetailView,
+    EmailTemplateEditView,
+    EmailTemplateDeleteView,
+    EmailTemplateTestSendView,
+)
+
 urlpatterns = [
+
+    # =====================================
+    # EMAIL TEMPLATES (ADMIN)
+    # =====================================
+    path("accounts/emailtemplates/create/", EmailTemplateCreateView.as_view()),
+    path("accounts/emailtemplates/", EmailTemplateListView.as_view()),
+    path("accounts/emailtemplates/<str:emailtemplate_id>/", EmailTemplateDetailView.as_view()),
+    path("accounts/emailtemplates/<str:emailtemplate_id>/edit/", EmailTemplateEditView.as_view()),
+    path("accounts/emailtemplates/<str:emailtemplate_id>/delete/", EmailTemplateDeleteView.as_view()),
+    path("accounts/emailtemplates/<str:emailtemplate_id>/test/", EmailTemplateTestSendView.as_view()),
+
 
     # =====================================
     # AUTH ROUTES
@@ -210,6 +245,7 @@ urlpatterns = [
     path("accounts/users/create/", UserCreateView.as_view()),
     path("accounts/users/", UserListView.as_view()),
     path("accounts/users/<str:user_id>/", UserDetailView.as_view()),
+    path("accounts/users/<str:user_id>/analytics/", UserAnalyticsView.as_view()),
     path("accounts/users/<str:user_id>/edit/", UserEditView.as_view()),
     path("accounts/users/<str:user_id>/status/",
          UserStatusUpdateView.as_view()),
@@ -317,4 +353,10 @@ urlpatterns = [
          UserSocialLinkSetPrimaryAPIView.as_view()),
     path("profile/social-links/<str:usersociallink_id>/delete/",
          UserSocialLinkDeleteAPIView.as_view()),
+
+    # =====================================
+    # DASHBOARD ANALYTICS
+    # =====================================
+    path("accounts/dashboard/analytics/", DashboardAnalyticsView.as_view()),
+    path("accounts/dashboard/my-analytics/", MyDashboardAnalyticsView.as_view()),
 ]
