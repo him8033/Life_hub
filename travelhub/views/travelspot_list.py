@@ -4,6 +4,7 @@ from rest_framework import permissions
 from django.db.models import Q
 
 from travelhub.models import TravelSpot
+from travelhub.models.spot_image import SpotImage  # noqa: F401 - register images relation for prefetch/serializer
 from travelhub.serializers import TravelSpotSerializer
 from travelhub.pagination import TravelSpotCursorPagination
 from travelhub.pagination import TravelSpotOffsetPagination
@@ -15,7 +16,14 @@ class TravelSpotListAPIView(APIView):
     renderer_classes = [UserRenderer]
 
     def get(self, request):
-        queryset = TravelSpot.objects.filter(is_active=True)
+        queryset = (
+            TravelSpot.objects.filter(
+                is_active=True,
+                deleted_at__isnull=True,
+            )
+            .select_related("country", "state", "district", "sub_district", "village", "pincode")
+            .prefetch_related("categories", "images")
+        )
 
         # -------------------------
         # Filters

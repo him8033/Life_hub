@@ -1,7 +1,8 @@
 """
 Dashboard Analytics Service
 Aggregates platform-wide analytics data for the admin dashboard and
-personal workspace analytics for standard authenticated users.
+personal workspace analytics for standard authenticated users across
+account, travelhub, and portfoliohub modules.
 """
 
 from datetime import timedelta

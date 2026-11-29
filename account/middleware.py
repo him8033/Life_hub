@@ -27,6 +27,7 @@ class SessionValidationMiddleware:
         "/api/v1/auth/verify-otp/",
         "/api/v1/auth/resend-otp/",
         "/api/v1/auth/social/login/",
+        "/api/v1/public/",
         "/admin/",
         "/static/",
         "/media/",

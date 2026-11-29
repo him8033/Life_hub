@@ -92,16 +92,24 @@ class TravelSpotSerializer(serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField(read_only=True)
 
     def get_primary_image(self, obj):
-        image = (
-            obj.images
-            .filter(
-                is_primary=True,
-                is_active=True,
-                deleted_at__isnull=True
+        if hasattr(obj, "_prefetched_objects_cache") and "images" in obj._prefetched_objects_cache:
+            candidates = [
+                img
+                for img in obj.images.all()
+                if img.is_primary and img.is_active and img.deleted_at is None
+            ]
+            image = candidates[0] if candidates else None
+        else:
+            image = (
+                obj.images
+                .filter(
+                    is_primary=True,
+                    is_active=True,
+                    deleted_at__isnull=True
+                )
+                .only("spotimage_id", "image", "caption")
+                .first()
             )
-            .only("spotimage_id", "image", "caption")
-            .first()
-        )
 
         if not image:
             return None

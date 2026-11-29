@@ -67,7 +67,7 @@ class TravelSpotDetailAPIView(APIView):
         if request.user.is_authenticated:
 
             # Admin should not increase view count
-            if request.user.is_admin:
+            if getattr(request.user, "is_admin", False):
                 should_count_view = False
 
             # Creator/owner should not increase view count

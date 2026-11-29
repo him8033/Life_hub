@@ -2,15 +2,6 @@
 
 from django.urls import path
 
-# ============================================================
-# DASHBOARD ANALYTICS VIEW
-# ============================================================
-
-from account.views.dashboard_analytics import (
-    DashboardAnalyticsView,
-    MyDashboardAnalyticsView,
-)
-
 # =========================
 # AUTH VIEWS
 # =========================
@@ -353,10 +344,4 @@ urlpatterns = [
          UserSocialLinkSetPrimaryAPIView.as_view()),
     path("profile/social-links/<str:usersociallink_id>/delete/",
          UserSocialLinkDeleteAPIView.as_view()),
-
-    # =====================================
-    # DASHBOARD ANALYTICS
-    # =====================================
-    path("accounts/dashboard/analytics/", DashboardAnalyticsView.as_view()),
-    path("accounts/dashboard/my-analytics/", MyDashboardAnalyticsView.as_view()),
 ]

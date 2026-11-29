@@ -56,6 +56,8 @@ INSTALLED_APPS = [
     "cloudinary",
     "cloudinary_storage",
     "portfoliohub",
+    "public",
+    "dashboard",
 ]
 
 MIDDLEWARE = [

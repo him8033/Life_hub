@@ -28,6 +28,12 @@ urlpatterns = [
 
     # Portfolio Routes
     path('api/v1/portfoliohub/', include('portfoliohub.urls')),
+
+    # Public Storefront & Home Routes
+    path('api/v1/public/', include('public.urls')),
+
+    # Authenticated Dashboard Analytics Routes
+    path('api/v1/dashboard/', include('dashboard.urls')),
     # path('api/v1/', include('portfoliohub.urls.profile_snapshot')),
     # path('api/v1/', include('portfoliohub.urls.profile_basic_info')),
 ]

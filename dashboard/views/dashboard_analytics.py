@@ -1,7 +1,7 @@
 """
 Dashboard Analytics Views
-- GET /api/v1/accounts/dashboard/analytics/ (admin platform-wide analytics)
-- GET /api/v1/accounts/dashboard/my-analytics/ (authenticated personal analytics)
+- GET /api/v1/dashboard/analytics/ (admin platform-wide analytics)
+- GET /api/v1/dashboard/my-analytics/ (authenticated personal analytics)
 """
 
 from rest_framework import status
@@ -9,8 +9,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from account.renderers import UserRenderer
-from account.services.dashboard_analytics_service import DashboardAnalyticsService
+from life_hub.renderers import UserRenderer
+from dashboard.services.dashboard_analytics_service import DashboardAnalyticsService
 
 
 class DashboardAnalyticsView(APIView):
@@ -23,12 +23,7 @@ class DashboardAnalyticsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        is_admin = (
-            request.user.is_superuser
-            or request.user.is_staff
-            or request.user.has_role("admin")
-        )
-        if not is_admin:
+        if not request.user.is_admin:
             return Response(
                 {
                     "non_field_errors": [

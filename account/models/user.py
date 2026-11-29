@@ -199,6 +199,15 @@ class User(AbstractBaseUser):
         """Check if user has a specific role."""
         return self.roles.filter(slug=role_slug).exists()
 
+    @property
+    def is_admin(self):
+        """Return True if user is a superuser, staff member, or assigned the 'admin' role."""
+        if self.is_superuser or self.is_staff:
+            return True
+        if not self.pk:
+            return False
+        return self.has_role("admin")
+
     def has_permission(self, permission_slug):
         """
         Check if user has a specific permission via their roles.
