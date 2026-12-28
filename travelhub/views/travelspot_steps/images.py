@@ -6,8 +6,8 @@ from rest_framework.response import Response
 from rest_framework import status
 from life_hub.renderers import UserRenderer
 from travelhub.models import TravelSpot
-from travelhub.models.spot_image import SpotImage
-from rest_framework.parsers import MultiPartParser, FormParser
+from travelhub.models.spot_image import SpotImage, is_external_image_ref
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import transaction
 from django.utils import timezone
 import cloudinary.uploader
@@ -66,7 +66,7 @@ class TravelSpotImageAPIView(APIView):
 class SpotImageReplaceAPIView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [IsAuthenticated]
-    parser_classes = [MultiPartParser, FormParser]  # REQUIRED
+    parser_classes = [MultiPartParser, FormParser, JSONParser]  # Support file uploads and URL JSON
 
     def put(self, request, spotimage_id):
         image_obj = SpotImage.objects.get(
@@ -168,25 +168,34 @@ class SpotImageDeleteAPIView(APIView):
 
     @transaction.atomic
     def delete(self, request, spotimage_id):
-        image = SpotImage.objects.select_for_update().get(
-            spotimage_id=spotimage_id,
-            deleted_at__isnull=True
-        )
+        try:
+            image = SpotImage.objects.select_for_update().select_related("travelspot").get(
+                spotimage_id=spotimage_id,
+                deleted_at__isnull=True,
+            )
+        except SpotImage.DoesNotExist:
+            return Response(
+                {"message": "Image not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         travelspot = image.travelspot
 
-        images = SpotImage.objects.filter(
-            travelspot=travelspot
+        active_images = SpotImage.objects.filter(
+            travelspot=travelspot,
+            deleted_at__isnull=True,
+            is_active=True,
         ).order_by("position")
 
-        if images.count() <= 1:
+        # Require >= 1 image only on published/active spots so drafts can clear mistaken uploads.
+        if travelspot.is_active and active_images.count() <= 1:
             return Response(
-                {"message": "At least one image is required"},
-                status=status.HTTP_400_BAD_REQUEST
+                {"message": "At least one image is required for an active travel spot."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Delete from Cloudinary
-        if image.public_id:
+        # Delete from Cloudinary only when backed by a Cloudinary public_id
+        if image.public_id and not is_external_image_ref(image.public_id):
             cloudinary.uploader.destroy(image.public_id)
 
         deleted_position = image.position
@@ -194,28 +203,31 @@ class SpotImageDeleteAPIView(APIView):
 
         image.delete()
 
-        # # Soft delete
-        # image.deleted_at = timezone.now()
-        # image.is_active = False
-        # image.is_primary = False
-        # image.updated_by = request.user
-        # image.save()
+        remaining_active = SpotImage.objects.filter(
+            travelspot=travelspot,
+            deleted_at__isnull=True,
+            is_active=True,
+        ).order_by("position")
 
-        # Reassign primary if needed
+        # Reassign primary if another active image remains
         if was_primary:
-            next_image = SpotImage.objects.filter(
-                travelspot=travelspot,
-                deleted_at__isnull=True
-            ).order_by("position").first()
-            next_image.is_primary = True
-            next_image.updated_by = request.user
-            next_image.save(update_fields=["is_primary", "updated_by"])
+            next_image = remaining_active.first()
+            if next_image:
+                next_image.is_primary = True
+                next_image.updated_by = request.user
+                next_image.save(update_fields=["is_primary", "updated_by"])
+
+        # Step completion back from "images" to "details" if no active images remain
+        if not remaining_active.exists() and travelspot.completion_status == "images":
+            travelspot.completion_status = "details"
+            travelspot.updated_by = request.user
+            travelspot.save(update_fields=["completion_status", "updated_by"])
 
         # Reorder remaining images
         remaining = SpotImage.objects.filter(
             travelspot=travelspot,
             deleted_at__isnull=True,
-            position__gt=deleted_position
+            position__gt=deleted_position,
         )
 
         for img in remaining:

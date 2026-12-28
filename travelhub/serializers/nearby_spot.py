@@ -25,13 +25,4 @@ class NearbySpotSerializer(serializers.ModelSerializer):
         if not image:
             return None
 
-        from cloudinary.utils import cloudinary_url
-        url, _ = cloudinary_url(
-            image.public_id,
-            # width=800,
-            # height=450,     # 16:9
-            # crop="fill",
-            quality="auto",
-            fetch_format="auto"
-        )
-        return url
+        return image.get_image_url() or None

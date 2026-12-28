@@ -1,5 +1,6 @@
 # account/serializers/user_profile.py
 
+import re
 from rest_framework import serializers
 from account.models.user_profile import UserProfile
 import cloudinary.uploader
@@ -94,6 +95,13 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
         return url
 
+    def validate_phone_number(self, value):
+        if value:
+            value = value.strip()
+            if not re.match(r"^[6-9]\d{9}$", value):
+                raise serializers.ValidationError("Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.")
+        return value
+
     # =========================
     # UPDATE USER + PROFILE
     # =========================
@@ -115,6 +123,9 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
         if "email" in user_data:
             user.email = user_data["email"]
+
+        if "phone_number" in validated_data:
+            user.phone_number = validated_data["phone_number"]
 
         user.save()
 
