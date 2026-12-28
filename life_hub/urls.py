@@ -34,6 +34,9 @@ urlpatterns = [
 
     # Authenticated Dashboard Analytics Routes
     path('api/v1/dashboard/', include('dashboard.urls')),
+
+    # Multi-Cloud Storage Hub Routes
+    path('api/v1/storage/', include('storage.urls')),
     # path('api/v1/', include('portfoliohub.urls.profile_snapshot')),
     # path('api/v1/', include('portfoliohub.urls.profile_basic_info')),
 ]

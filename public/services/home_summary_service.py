@@ -73,7 +73,7 @@ class PublicHomeService:
                     if img.travelspot_id not in images_by_spot:
                         images_by_spot[img.travelspot_id] = {
                             "spotimage_id": img.spotimage_id,
-                            "image": img.image.url if hasattr(img.image, "url") else str(img.image),
+                            "image": img.get_image_url(),
                             "caption": img.caption,
                         }
 

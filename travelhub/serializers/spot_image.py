@@ -1,9 +1,27 @@
 # travelhub/serializers/spot_image.py
 
-from rest_framework import serializers
-from travelhub.models import TravelSpot
-from travelhub.models.spot_image import SpotImage
 import cloudinary.uploader
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import URLValidator
+from rest_framework import serializers
+
+from travelhub.models.spot_image import SpotImage, is_external_image_ref
+
+_EXTERNAL_IMAGE_URL_VALIDATOR = URLValidator(schemes=["http", "https"])
+
+
+def _validate_external_image_url(value: str) -> str:
+    """Validate manual HTTP(S) image URLs against scheme and Postgres VARCHAR(255) limit."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        _EXTERNAL_IMAGE_URL_VALIDATOR(cleaned)
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError("Enter a valid http:// or https:// image URL.") from exc
+    if len(cleaned) > 255:
+        raise serializers.ValidationError("Image URL must be 255 characters or fewer.")
+    return cleaned
 
 
 class SpotImageSerializer(serializers.ModelSerializer):
@@ -29,40 +47,79 @@ class SpotImageSerializer(serializers.ModelSerializer):
             "position",
             "created_at",
         ]
+        extra_kwargs = {
+            "image": {"required": False, "allow_null": True},
+        }
 
     def get_image_url(self, obj):
-        from cloudinary.utils import cloudinary_url
-        url, _ = cloudinary_url(
-            obj.public_id,
-            # width=800,
-            # height=450,     # 16:9
-            # crop="fill",
-            quality="auto",
-            fetch_format="auto"
-        )
-        return url
+        return obj.get_image_url()
+
+    def to_internal_value(self, data):
+        external_url = ""
+        raw_image = data.get("image") if hasattr(data, "get") else None
+        raw_url = data.get("image_url") if hasattr(data, "get") else None
+
+        if isinstance(raw_url, str) and raw_url.strip():
+            external_url = raw_url.strip()
+        elif isinstance(raw_image, str) and raw_image.strip():
+            external_url = raw_image.strip()
+
+        if external_url:
+            clean_data = data.copy() if hasattr(data, "copy") else dict(data)
+            if "image" in clean_data and isinstance(clean_data.get("image"), str):
+                clean_data.pop("image", None)
+            ret = super().to_internal_value(clean_data)
+            ret["_external_url"] = external_url
+            return ret
+
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        uploaded_file = attrs.get("image")
+        external_url = attrs.get("_external_url")
+
+        if uploaded_file and external_url:
+            raise serializers.ValidationError(
+                {"image": "Provide either an uploaded file or an image URL, not both."}
+            )
+        if not uploaded_file and not external_url:
+            raise serializers.ValidationError(
+                {"image": "Provide an image file upload or a hardcoded image URL."}
+            )
+        if external_url:
+            try:
+                attrs["_external_url"] = _validate_external_image_url(external_url)
+            except serializers.ValidationError as exc:
+                raise serializers.ValidationError({"image_url": exc.detail}) from exc
+
+        return attrs
 
     def create(self, validated_data):
         request = self.context["request"]
         travelspot = self.context["travelspot"]
+        external_url = validated_data.pop("_external_url", None)
 
-        # Upload to Cloudinary with custom folder
-        upload = cloudinary.uploader.upload(
-            validated_data["image"],
-            folder=f"travelhub/travelspots/{travelspot.travelspot_id}/spot_images",
-            resource_type="image",
-            transformation=[
-                # resize large images
-                {"width": 1600, "height": 900, "crop": "fill", "gravity": "auto"},
-                {"quality": "auto"},   # auto compression
-                {"fetch_format": "auto"}  # auto WebP/AVIF
-            ]
-        )
+        if external_url:
+            image_value = external_url
+            public_id = ""
+        else:
+            upload = cloudinary.uploader.upload(
+                validated_data["image"],
+                folder=f"travelhub/travelspots/{travelspot.travelspot_id}/spot_images",
+                resource_type="image",
+                transformation=[
+                    {"width": 1600, "height": 900, "crop": "fill", "gravity": "auto"},
+                    {"quality": "auto"},
+                    {"fetch_format": "auto"},
+                ],
+            )
+            image_value = upload["public_id"]
+            public_id = upload["public_id"]
 
         spot_image = SpotImage.objects.create(
             travelspot=travelspot,
-            image=upload["public_id"],
-            public_id=upload["public_id"],
+            image=image_value,
+            public_id=public_id,
             caption=validated_data.get("caption"),
             created_by=request.user,
             updated_by=request.user,
@@ -77,47 +134,59 @@ class SpotImageSerializer(serializers.ModelSerializer):
 
 
 class SpotImageReplaceSerializer(serializers.Serializer):
-    image = serializers.ImageField(required=True)
+    image = serializers.ImageField(required=False)
+    image_url = serializers.CharField(required=False, allow_blank=True)
     caption = serializers.CharField(required=False, allow_blank=True)
 
+    def validate_image_url(self, value):
+        return _validate_external_image_url(value)
+
     def validate(self, attrs):
-        if not attrs:
+        has_image = "image" in attrs and attrs["image"] is not None
+        has_url = bool((attrs.get("image_url") or "").strip())
+        has_caption = "caption" in attrs
+
+        if has_image and has_url:
             raise serializers.ValidationError(
-                "Provide at least image or caption to update."
+                "Provide either an uploaded file or an image URL, not both."
+            )
+        if not has_image and not has_url and not has_caption:
+            raise serializers.ValidationError(
+                "Provide at least image, image_url, or caption to update."
             )
         return attrs
 
     def update(self, instance, validated_data):
         request = self.context["request"]
+        old_public_id = (instance.public_id or "").strip()
 
-        # =========================
-        # IMAGE REPLACEMENT (OPTIONAL)
-        # =========================
-        if "image" in validated_data:
-            # Delete old image from Cloudinary
-            if instance.public_id:
-                cloudinary.uploader.destroy(instance.public_id)
-
+        if "image" in validated_data and validated_data["image"] is not None:
             travelspot = instance.travelspot
-
             upload = cloudinary.uploader.upload(
                 validated_data["image"],
                 folder=f"travelhub/travelspots/{travelspot.travelspot_id}/spot_images",
                 resource_type="image",
                 transformation=[
-                    # resize large images
                     {"width": 1600, "height": 900, "crop": "fill", "gravity": "auto"},
-                    {"quality": "auto"},   # auto compression
-                    {"fetch_format": "auto"}  # auto WebP/AVIF
-                ]
+                    {"quality": "auto"},
+                    {"fetch_format": "auto"},
+                ],
             )
-
             instance.image = upload["public_id"]
             instance.public_id = upload["public_id"]
+            instance.save(update_fields=["image", "public_id"])
 
-        # =========================
-        # CAPTION UPDATE (OPTIONAL)
-        # =========================
+            if old_public_id and not is_external_image_ref(old_public_id):
+                cloudinary.uploader.destroy(old_public_id)
+
+        elif validated_data.get("image_url"):
+            instance.image = validated_data["image_url"]
+            instance.public_id = ""
+            instance.save(update_fields=["image", "public_id"])
+
+            if old_public_id and not is_external_image_ref(old_public_id):
+                cloudinary.uploader.destroy(old_public_id)
+
         if "caption" in validated_data:
             instance.caption = validated_data["caption"]
 

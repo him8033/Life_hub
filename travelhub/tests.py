@@ -1,4 +1,4 @@
-import json
+﻿import json
 import tempfile
 from io import BytesIO
 from pathlib import Path
@@ -104,7 +104,7 @@ class SpotImageFetcherTests(TestCase):
         self.assertGreater(delhi_view, jaipur_view)
         self.assertGreater(full_shot, detail_shot)
 
-    def test_download_spot_creates_state_travelspot_id_folder_structure(self):
+    def test_download_spot_creates_constant_spot_images_folder_structure(self):
         fake_jpeg = _make_jpeg_bytes(1600, 900)
         candidates = [
             ImageCandidate(
@@ -133,7 +133,7 @@ class SpotImageFetcherTests(TestCase):
                     delay=0,
                 )
 
-            place_dir = Path(tmpdir) / "7" / self.qutub.travelspot_id
+            place_dir = Path(tmpdir) / "travelhub" / "travelspots" / self.qutub.travelspot_id / "spot_images"
             self.assertTrue(place_dir.is_dir())
             for idx in range(1, 6):
                 self.assertTrue((place_dir / f"{idx}.jpg").is_file())
@@ -142,7 +142,7 @@ class SpotImageFetcherTests(TestCase):
             self.assertEqual(meta["state_id"], 7)
             self.assertEqual(meta["place_id"], 2)
             self.assertEqual(meta["travelspot_id"], self.qutub.travelspot_id)
-            self.assertEqual(meta["folder"], f"7/{self.qutub.travelspot_id}")
+            self.assertEqual(meta["folder"], f"travelhub/travelspots/{self.qutub.travelspot_id}/spot_images")
             self.assertEqual(meta["image_count"], 5)
             self.assertTrue(meta["images"][0]["is_primary"])
             self.assertFalse(meta["images"][1]["is_primary"])
@@ -288,6 +288,51 @@ class SpotImageFetcherTests(TestCase):
             self.assertEqual(jk_entry["total_images"], 5)
             self.assertEqual(jk_entry["places"][0]["travelspot_id"], srinagar.travelspot_id)
 
+    def test_migrate_legacy_layout_moves_state_folders_and_updates_reports(self):
+        fake_jpeg = _make_jpeg_bytes(1280, 720)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            legacy_dir = Path(tmpdir) / "7" / self.qutub.travelspot_id
+            legacy_dir.mkdir(parents=True, exist_ok=True)
+            (legacy_dir / "1.jpg").write_bytes(fake_jpeg)
+            (legacy_dir / "metadata.json").write_text(
+                json.dumps(
+                    {
+                        "place_id": 2,
+                        "travelspot_id": self.qutub.travelspot_id,
+                        "name": "Qutub Minar",
+                        "state_id": 7,
+                        "state_name": "Delhi",
+                        "folder": f"7/{self.qutub.travelspot_id}",
+                        "image_count": 1,
+                        "images": [{"filename": "1.jpg"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            call_command(
+                "download_spot_images",
+                migrate_layout=True,
+                limit=5,
+                output_dir=tmpdir,
+            )
+
+            target_dir = Path(tmpdir) / "travelhub" / "travelspots" / self.qutub.travelspot_id / "spot_images"
+            self.assertTrue((target_dir / "1.jpg").is_file())
+            self.assertFalse((Path(tmpdir) / "7").exists())
+            migrated_meta = json.loads((target_dir / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                migrated_meta["folder"],
+                f"travelhub/travelspots/{self.qutub.travelspot_id}/spot_images",
+            )
+            summary = json.loads((Path(tmpdir) / "all_states_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["total_places"], 1)
+            self.assertEqual(summary["total_images"], 1)
+            self.assertEqual(
+                summary["states"][0]["places"][0]["folder"],
+                f"travelhub/travelspots/{self.qutub.travelspot_id}/spot_images",
+            )
+
 
 class TravelSpotDetailAuthTests(TestCase):
     def setUp(self):
@@ -421,3 +466,303 @@ class TravelSpotListPaginationTests(TestCase):
         data_filtered = json.loads(res_filtered.content.decode("utf-8"))["data"]
         self.assertEqual(data_filtered["total_count"], 4)
         self.assertEqual(len(data_filtered["results"]), 4)
+
+
+class TravelSpotDefaultCloudinaryImageTests(TestCase):
+    """Verify TravelSpot image CRUD uses default Cloudinary storage without Storage Hub."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from travelhub.models import TravelSpot
+
+        self.client = APIClient()
+        user_model = get_user_model()
+        self.admin = user_model.objects.create_superuser(
+            email="travel_img_admin@example.com",
+            first_name="Img",
+            last_name="Admin",
+            tc=True,
+            password="StrongPassword123!",
+        )
+        self.client.force_authenticate(user=self.admin)
+        self.spot = TravelSpot.objects.create(
+            name="Amer Fort",
+            slug="amer-fort-cloudinary-test",
+            is_active=True,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+
+    @staticmethod
+    def _make_png(name="spot.png"):
+        import io
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), color=(30, 120, 200)).save(buf, format="PNG")
+        return SimpleUploadedFile(name, buf.getvalue(), content_type="image/png")
+
+    def test_upload_replace_and_delete_use_default_cloudinary(self):
+        import json
+        from unittest.mock import patch
+        from travelhub.models.spot_image import SpotImage
+
+        upload_returns = [
+            {"public_id": "travelhub/spots/test_img_1", "secure_url": "https://res.cloudinary.com/demo/image/upload/v1/travelhub/spots/test_img_1.png"},
+            {"public_id": "travelhub/spots/test_img_2", "secure_url": "https://res.cloudinary.com/demo/image/upload/v2/travelhub/spots/test_img_2.png"},
+        ]
+
+        with patch("cloudinary.uploader.upload", side_effect=upload_returns) as mock_upload:
+            res_create = self.client.post(
+                f"/api/v1/admin/travel-spots/{self.spot.travelspot_id}/images/",
+                {"image": self._make_png("first.png"), "caption": "Main gate", "is_primary": True},
+                format="multipart",
+            )
+
+        self.assertIn(res_create.status_code, (200, 201), res_create.content.decode("utf-8"))
+        mock_upload.assert_called_once()
+        spot_image = SpotImage.objects.get(travelspot=self.spot)
+        self.assertEqual(spot_image.public_id, "travelhub/spots/test_img_1")
+        self.assertFalse(hasattr(spot_image, "storage_asset"))
+        self.assertFalse(hasattr(spot_image, "file_path"))
+
+        with (
+            patch("cloudinary.uploader.upload", return_value=upload_returns[1]) as mock_replace_upload,
+            patch("cloudinary.uploader.destroy") as mock_destroy_old,
+        ):
+            res_replace = self.client.put(
+                f"/api/v1/admin/travel-spots/images/{spot_image.spotimage_id}/replace/",
+                {"image": self._make_png("second.png"), "caption": "Updated gate"},
+                format="multipart",
+            )
+
+        self.assertEqual(res_replace.status_code, 200, res_replace.content.decode("utf-8"))
+        mock_replace_upload.assert_called_once()
+        mock_destroy_old.assert_called_once_with("travelhub/spots/test_img_1")
+        spot_image.refresh_from_db()
+        self.assertEqual(spot_image.public_id, "travelhub/spots/test_img_2")
+
+        with patch("cloudinary.uploader.upload", return_value={"public_id": "travelhub/spots/test_img_3", "secure_url": "https://res.cloudinary.com/demo/image/upload/v3/travelhub/spots/test_img_3.png"}) as mock_upload_extra:
+            res_extra = self.client.post(
+                f"/api/v1/admin/travel-spots/{self.spot.travelspot_id}/images/",
+                {"image": self._make_png("extra.png"), "caption": "Courtyard", "is_primary": False},
+                format="multipart",
+            )
+
+        self.assertIn(res_extra.status_code, (200, 201), res_extra.content.decode("utf-8"))
+        mock_upload_extra.assert_called_once()
+        extra_image = SpotImage.objects.get(travelspot=self.spot, public_id="travelhub/spots/test_img_3")
+
+        with patch("cloudinary.uploader.destroy") as mock_delete_destroy:
+            res_delete = self.client.delete(
+                f"/api/v1/admin/travel-spots/images/{extra_image.spotimage_id}/delete/"
+            )
+
+        self.assertIn(res_delete.status_code, (200, 204), res_delete.content.decode("utf-8"))
+        payload = json.loads(res_delete.content.decode("utf-8")) if res_delete.content else {}
+        if payload:
+            self.assertTrue(payload.get("success", True))
+        mock_delete_destroy.assert_called_once_with("travelhub/spots/test_img_3")
+        self.assertFalse(SpotImage.objects.filter(spotimage_id=extra_image.spotimage_id).exists())
+
+        with patch("cloudinary.uploader.destroy") as mock_last_destroy:
+            res_last_delete = self.client.delete(
+                f"/api/v1/admin/travel-spots/images/{spot_image.spotimage_id}/delete/"
+            )
+        self.assertEqual(res_last_delete.status_code, 400)
+        mock_last_destroy.assert_not_called()
+
+    def test_draft_spot_allows_deleting_last_image_and_resets_completion_status(self):
+        from unittest.mock import patch
+        from travelhub.models import TravelSpot
+        from travelhub.models.spot_image import SpotImage
+
+        draft_spot = TravelSpot.objects.create(
+            name="Draft Fort",
+            slug="draft-fort-cloudinary-test",
+            is_active=False,
+            completion_status="details",
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+
+        with patch(
+            "cloudinary.uploader.upload",
+            return_value={
+                "public_id": "travelhub/spots/draft_img_1",
+                "secure_url": "https://res.cloudinary.com/demo/image/upload/v1/travelhub/spots/draft_img_1.png",
+            },
+        ) as mock_upload:
+            res_create = self.client.post(
+                f"/api/v1/admin/travel-spots/{draft_spot.travelspot_id}/images/",
+                {"image": self._make_png("draft.png"), "caption": "Draft photo"},
+                format="multipart",
+            )
+
+        self.assertEqual(res_create.status_code, 201, res_create.content.decode("utf-8"))
+        mock_upload.assert_called_once()
+        draft_spot.refresh_from_db()
+        self.assertEqual(draft_spot.completion_status, "images")
+        draft_img = SpotImage.objects.get(travelspot=draft_spot)
+
+        with patch("cloudinary.uploader.destroy") as mock_destroy:
+            res_delete = self.client.delete(
+                f"/api/v1/admin/travel-spots/images/{draft_img.spotimage_id}/delete/"
+            )
+
+        self.assertEqual(res_delete.status_code, 200, res_delete.content.decode("utf-8"))
+        mock_destroy.assert_called_once_with("travelhub/spots/draft_img_1")
+        self.assertFalse(SpotImage.objects.filter(spotimage_id=draft_img.spotimage_id).exists())
+        draft_spot.refresh_from_db()
+        self.assertEqual(draft_spot.completion_status, "details")
+
+    def test_hardcoded_external_urls_preserved_across_serializers_and_api(self):
+        import json
+        from unittest.mock import patch
+        from public.services.home_summary_service import PublicHomeService
+        from travelhub.models import TravelSpot
+        from travelhub.models.spot_image import SpotImage
+        from travelhub.serializers.nearby_spot import NearbySpotSerializer
+        from travelhub.serializers.spot_image import SpotImageSerializer
+        from travelhub.serializers.travel_spot import TravelSpotSerializer
+
+        hardcoded_url = "https://cdn.example.com/travelhub/spots/cover.jpg?v=2"
+        spot_ext = TravelSpot.objects.create(
+            name="Manual URL Fort",
+            slug="manual-url-fort-test",
+            is_active=True,
+            completion_status="details",
+            view_count=999999,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+
+        # Simulate direct DB/CSV insert with hardcoded URL and empty public_id
+        ext_img = SpotImage.objects.create(
+            travelspot=spot_ext,
+            image=hardcoded_url,
+            public_id="",
+            caption="Supabase / CDN image",
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        ext_img.refresh_from_db()
+        self.assertEqual(ext_img.get_image_url(), hardcoded_url)
+        self.assertEqual(str(ext_img.image), hardcoded_url)
+        self.assertEqual(ext_img.image.url, hardcoded_url)
+        self.assertEqual(SpotImageSerializer(ext_img).data["image_url"], hardcoded_url)
+        self.assertEqual(TravelSpotSerializer(spot_ext).data["primary_image"]["image"], hardcoded_url)
+        setattr(spot_ext, "distance_km", 1.2)
+        self.assertEqual(NearbySpotSerializer(spot_ext).data["primary_image"], hardcoded_url)
+
+        summary = PublicHomeService.get_home_summary()
+        matched_featured = [
+            item for item in summary["featured_spots"] if item["travelspot_id"] == spot_ext.travelspot_id
+        ]
+        self.assertEqual(len(matched_featured), 1)
+        self.assertEqual(matched_featured[0]["primary_image"]["image"], hardcoded_url)
+
+        # Legacy cld/ prefixed image value resolves through Cloudinary without error
+        cld_prefixed = SpotImage.objects.create(
+            travelspot=spot_ext,
+            image="cld/travelhub/spots/legacy_prefixed",
+            public_id="",
+            caption="Legacy prefixed",
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        self.assertIn("travelhub/spots/legacy_prefixed", cld_prefixed.get_image_url())
+
+        # API manual URL creation skips Cloudinary upload and preserves URL verbatim
+        api_url = "https://cdn.example.com/manual/gallery.png"
+        draft_spot = TravelSpot.objects.create(
+            name="Draft Manual URL Spot",
+            slug="draft-manual-url-spot",
+            is_active=False,
+            completion_status="details",
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        with patch("cloudinary.uploader.upload") as mock_upload:
+            res_invalid = self.client.post(
+                f"/api/v1/admin/travel-spots/{draft_spot.travelspot_id}/images/",
+                {"image_url": "ftp://invalid.example.com/img.png"},
+                format="json",
+            )
+            self.assertEqual(res_invalid.status_code, 400)
+
+            res_create = self.client.post(
+                f"/api/v1/admin/travel-spots/{draft_spot.travelspot_id}/images/",
+                {"image_url": api_url, "caption": "Manual URL photo"},
+                format="json",
+            )
+
+        self.assertEqual(res_create.status_code, 201, res_create.content.decode("utf-8"))
+        mock_upload.assert_not_called()
+        draft_spot.refresh_from_db()
+        self.assertEqual(draft_spot.completion_status, "images")
+        created_data = json.loads(res_create.content.decode("utf-8"))["data"]
+        self.assertEqual(created_data["image_url"], api_url)
+
+        # Replacing hardcoded URL with another hardcoded URL and then deleting skips Cloudinary destroy
+        new_api_url = "https://cdn.example.com/manual/replaced.webp"
+        with patch("cloudinary.uploader.destroy") as mock_destroy:
+            res_replace = self.client.put(
+                f"/api/v1/admin/travel-spots/images/{created_data['spotimage_id']}/replace/",
+                {"image_url": new_api_url, "caption": "Updated external link"},
+                format="json",
+            )
+            self.assertEqual(res_replace.status_code, 200, res_replace.content.decode("utf-8"))
+            replaced_img = SpotImage.objects.get(spotimage_id=created_data["spotimage_id"])
+            self.assertEqual(replaced_img.get_image_url(), new_api_url)
+            self.assertEqual(replaced_img.public_id, "")
+
+            res_delete = self.client.delete(
+                f"/api/v1/admin/travel-spots/images/{created_data['spotimage_id']}/delete/"
+            )
+            self.assertEqual(res_delete.status_code, 200, res_delete.content.decode("utf-8"))
+            mock_destroy.assert_not_called()
+
+    def test_main_listing_delete_performs_hard_delete_and_cleans_cloudinary_only(self):
+        from unittest.mock import patch
+        from travelhub.models import TravelSpot
+        from travelhub.models.spot_image import SpotImage
+        from travelhub.models.travelspot_view import TravelSpotView
+
+        spot = TravelSpot.objects.create(
+            name="Disposable Spot",
+            slug="disposable-spot-hard-delete",
+            is_active=True,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        SpotImage.objects.create(
+            travelspot=spot,
+            image="travelhub/spots/hard_delete_cld_1",
+            public_id="travelhub/spots/hard_delete_cld_1",
+            caption="Cloudinary photo",
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        SpotImage.objects.create(
+            travelspot=spot,
+            image="https://cdn.example.com/spots/hard_delete_ext.jpg",
+            public_id="",
+            caption="Hardcoded URL photo",
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        TravelSpotView.objects.create(travelspot=spot, ip_address="127.0.0.1")
+
+        with patch("cloudinary.uploader.destroy") as mock_destroy:
+            res = self.client.delete(f"/api/v1/admin/travel-spots/{spot.travelspot_id}/")
+
+        self.assertEqual(res.status_code, 204)
+        self.assertFalse(TravelSpot.objects.filter(travelspot_id=spot.travelspot_id).exists())
+        self.assertEqual(SpotImage.objects.filter(travelspot_id=spot.id).count(), 0)
+        self.assertEqual(TravelSpotView.objects.filter(travelspot_id=spot.id).count(), 0)
+        mock_destroy.assert_called_once_with("travelhub/spots/hard_delete_cld_1")
+
+

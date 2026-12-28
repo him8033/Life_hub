@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     "portfoliohub",
     "public",
     "dashboard",
+    "storage",
 ]
 
 MIDDLEWARE = [

@@ -1,8 +1,9 @@
-"""Django management command to download TravelSpot images into <state_id>/<travelspot_id>/ folders."""
+"""Django management command to download TravelSpot images into travelhub/travelspots/<travelspot_id>/spot_images/."""
 
 from __future__ import annotations
 
 import json
+import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import groupby
@@ -18,7 +19,7 @@ from travelhub.services.image_fetcher import SpotImageDownloader
 
 
 class Command(BaseCommand):
-    help = "Download TravelSpot images locally organized by <output_dir>/<state_id>/<travelspot_id>/."
+    help = "Download TravelSpot images locally organized by <output_dir>/travelhub/travelspots/<travelspot_id>/spot_images/."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -95,12 +96,17 @@ class Command(BaseCommand):
         parser.add_argument(
             "--overwrite",
             action="store_true",
-            help="Re-download images even if the target <state_id>/<travelspot_id>/ folder already has them.",
+            help="Re-download images even if the target travelhub/travelspots/<travelspot_id>/spot_images/ folder already has them.",
         )
         parser.add_argument(
             "--rebuild-reports",
             action="store_true",
             help="Rebuild all_states_summary.json, last_run_report.json, and per-state reports from local downloads without fetching.",
+        )
+        parser.add_argument(
+            "--migrate-layout",
+            action="store_true",
+            help="Move existing <state_id>/<travelspot_id>/ folders into travelhub/travelspots/<travelspot_id>/spot_images/ and update manifests.",
         )
 
     def _resolve_output_dir(self, raw_dir: str) -> Path:
@@ -194,6 +200,97 @@ class Command(BaseCommand):
             )
         self.stdout.flush()
 
+    def _migrate_legacy_layout(self, output_root: Path) -> int:
+        """Move legacy <state_id>/<travelspot_id>/ folders to travelhub/travelspots/<travelspot_id>/spot_images/."""
+        if not output_root.is_dir():
+            return 0
+
+        moved = 0
+        travelspots_root = output_root / "travelhub" / "travelspots"
+        travelspots_root.mkdir(parents=True, exist_ok=True)
+
+        state_dirs = sorted(
+            [p for p in output_root.iterdir() if p.is_dir() and p.name.isdigit()],
+            key=lambda p: int(p.name),
+        )
+        for state_dir in state_dirs:
+            for place_dir in list(state_dir.iterdir()):
+                if not place_dir.is_dir():
+                    continue
+                travelspot_id = place_dir.name
+                target_dir = travelspots_root / travelspot_id / "spot_images"
+                target_dir.parent.mkdir(parents=True, exist_ok=True)
+
+                if not target_dir.exists():
+                    shutil.move(str(place_dir), str(target_dir))
+                else:
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    for item in list(place_dir.iterdir()):
+                        dest = target_dir / item.name
+                        if not dest.exists():
+                            shutil.move(str(item), str(dest))
+                    if not any(place_dir.iterdir()):
+                        place_dir.rmdir()
+
+                meta_path = target_dir / "metadata.json"
+                if meta_path.is_file():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    meta["folder"] = f"travelhub/travelspots/{travelspot_id}/spot_images"
+                    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+                moved += 1
+
+            if state_dir.is_dir() and not any(state_dir.iterdir()):
+                state_dir.rmdir()
+
+        return moved
+
+    def _collect_disk_places_by_state(self, output_root: Path) -> dict[int, list[tuple]]:
+        """Collect all place image directories grouped by state_id (preferring constant spot_images layout)."""
+        db_spots = {
+            row["travelspot_id"]: row
+            for row in TravelSpot.objects.select_related("state").values(
+                "travelspot_id", "id", "name", "state_id", "state__name"
+            )
+        }
+        grouped: dict[int, list[tuple]] = {}
+        seen_ids: set[str] = set()
+
+        def register_place_dir(place_dir: Path, travelspot_id: str, fallback_state_id: int | None = None) -> None:
+            if travelspot_id in seen_ids:
+                return
+            seen_ids.add(travelspot_id)
+            jpgs = sorted(f.name for f in place_dir.iterdir() if f.is_file() and f.suffix.lower() == ".jpg")
+            meta_path = place_dir / "metadata.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            db_info = db_spots.get(travelspot_id) or {}
+            sid = meta.get("state_id") or db_info.get("state_id") or fallback_state_id or 0
+            place_id = meta.get("place_id") or db_info.get("id") or 0
+            if not meta.get("name") and db_info.get("name"):
+                meta["name"] = db_info["name"]
+            if not meta.get("state_name") and db_info.get("state__name"):
+                meta["state_name"] = db_info["state__name"]
+            grouped.setdefault(int(sid), []).append((place_id, travelspot_id, place_dir, jpgs, meta))
+
+        constant_root = output_root / "travelhub" / "travelspots"
+        if constant_root.is_dir():
+            for spot_parent in constant_root.iterdir():
+                if not spot_parent.is_dir():
+                    continue
+                spot_images_dir = spot_parent / "spot_images"
+                if spot_images_dir.is_dir():
+                    register_place_dir(spot_images_dir, spot_parent.name)
+
+        for state_dir in output_root.iterdir():
+            if not state_dir.is_dir() or not state_dir.name.isdigit():
+                continue
+            sid = int(state_dir.name)
+            for place_dir in state_dir.iterdir():
+                if place_dir.is_dir():
+                    register_place_dir(place_dir, place_dir.name, fallback_state_id=sid)
+
+        return grouped
+
     def _rebuild_master_reports(self, output_root: Path, limit: int, workers: int = 1, update_last_run: bool = False) -> dict:
         """Rebuild all_states_summary.json (and optionally per-state & last_run_report.json) from disk."""
         output_root.mkdir(parents=True, exist_ok=True)
@@ -201,10 +298,8 @@ class Command(BaseCommand):
         reports_dir.mkdir(parents=True, exist_ok=True)
 
         db_states = {s.id: s.name for s in State.objects.order_by("id")}
-        disk_state_ids = {
-            int(p.name) for p in output_root.iterdir() if p.is_dir() and p.name.isdigit()
-        }
-        all_state_ids = sorted(set(db_states.keys()) | disk_state_ids)
+        grouped_places = self._collect_disk_places_by_state(output_root)
+        all_state_ids = sorted(set(db_states.keys()) | set(grouped_places.keys()))
 
         hist: Counter[int] = Counter()
         total_places = 0
@@ -217,17 +312,7 @@ class Command(BaseCommand):
         states_summary = []
 
         for sid in all_state_ids:
-            state_dir = output_root / str(sid)
-            loaded = []
-            if state_dir.is_dir():
-                for place_dir in state_dir.iterdir():
-                    if not place_dir.is_dir():
-                        continue
-                    jpgs = sorted(f.name for f in place_dir.iterdir() if f.is_file() and f.suffix.lower() == ".jpg")
-                    meta_path = place_dir / "metadata.json"
-                    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-                    loaded.append((meta.get("place_id") or 0, place_dir.name, place_dir, jpgs, meta))
-
+            loaded = grouped_places.get(sid, [])
             loaded.sort(key=lambda item: (item[0], item[1]))
             state_name = db_states.get(sid) or (loaded[0][4].get("state_name", "") if loaded else str(sid))
 
@@ -261,6 +346,7 @@ class Command(BaseCommand):
                         }
                     )
 
+                rel_folder = f"travelhub/travelspots/{travelspot_id}/spot_images"
                 full_entry = {
                     "place_id": place_id,
                     "travelspot_id": travelspot_id,
@@ -268,6 +354,7 @@ class Command(BaseCommand):
                     "state_id": sid,
                     "state_name": state_name,
                     "folder": str(place_dir),
+                    "storage_folder": rel_folder,
                     "downloaded": cnt,
                     "skipped": False,
                 }
@@ -278,6 +365,7 @@ class Command(BaseCommand):
                         "place_id": place_id,
                         "travelspot_id": travelspot_id,
                         "name": meta.get("name"),
+                        "folder": rel_folder,
                         "downloaded": cnt,
                     }
                 )
@@ -378,6 +466,22 @@ class Command(BaseCommand):
 
         workers = max(1, min(options["workers"], 4))
         output_root = self._resolve_output_dir(options["output_dir"])
+
+        if options.get("migrate_layout"):
+            moved = self._migrate_legacy_layout(output_root)
+            summary = self._rebuild_master_reports(
+                output_root=output_root,
+                limit=limit,
+                workers=workers,
+                update_last_run=True,
+            )
+            self.stdout.write(
+                self.style.SUCCESS(
+                    f"Migrated {moved} place folder(s) to travelhub/travelspots/<travelspot_id>/spot_images/. "
+                    f"Reports updated: {summary['total_places']} place(s), {summary['total_images']} image(s)."
+                )
+            )
+            return
 
         if options.get("rebuild_reports"):
             summary = self._rebuild_master_reports(

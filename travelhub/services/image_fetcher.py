@@ -907,7 +907,7 @@ class SpotImageFinder:
 
 
 class SpotImageDownloader:
-    """Downloads, validates, optimizes, and saves TravelSpot images into <state_id>/<travelspot_id>/."""
+    """Downloads, validates, optimizes, and saves TravelSpot images into travelhub/travelspots/<travelspot_id>/spot_images/."""
 
     def __init__(
         self,
@@ -975,12 +975,11 @@ class SpotImageDownloader:
             return None
 
     def get_spot_dir(self, spot) -> Path:
-        state_folder = str(spot.state_id) if spot.state_id is not None else "unknown_state"
         place_folder = spot.travelspot_id or str(spot.id)
-        return self.output_root / state_folder / place_folder
+        return self.output_root / "travelhub" / "travelspots" / place_folder / "spot_images"
 
     def download_spot(self, spot, limit: int = 5, overwrite: bool = False) -> dict[str, Any]:
-        """Download up to `limit` images for a single TravelSpot into <output_root>/<state_id>/<travelspot_id>/."""
+        """Download up to `limit` images for a single TravelSpot into travelhub/travelspots/<travelspot_id>/spot_images/."""
         spot_dir = self.get_spot_dir(spot)
         meta_path = spot_dir / "metadata.json"
 

@@ -107,7 +107,7 @@ class TravelSpotSerializer(serializers.ModelSerializer):
                     is_active=True,
                     deleted_at__isnull=True
                 )
-                .only("spotimage_id", "image", "caption")
+                .only("spotimage_id", "image", "public_id", "caption")
                 .first()
             )
 
@@ -116,7 +116,7 @@ class TravelSpotSerializer(serializers.ModelSerializer):
 
         return {
             "spotimage_id": image.spotimage_id,
-            "image": image.image.url if hasattr(image.image, "url") else str(image.image),
+            "image": image.get_image_url(),
             "caption": image.caption,
         }
 

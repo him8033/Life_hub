@@ -1,13 +1,15 @@
 from django.utils import timezone
-from django.db import models
+from django.db import models, transaction
 from django.db.models import F
 from datetime import timedelta
+import cloudinary.uploader
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
 
 from travelhub.models import TravelSpot
+from travelhub.models.spot_image import is_external_image_ref
 from travelhub.models.travelspot_view import TravelSpotView
 from travelhub.serializers import TravelSpotSerializer
 from travelhub.serializers.travelspot_view import TravelSpotViewSerializer
@@ -177,6 +179,7 @@ class TravelSpotUpdateDeleteAPIView(APIView):
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+    @transaction.atomic
     def delete(self, request, travelspot_id):
         spot = self.get_object(travelspot_id)
         if not spot:
@@ -185,10 +188,17 @@ class TravelSpotUpdateDeleteAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # Soft delete
-        spot.is_active = False
-        spot.deleted_at = timezone.now()
-        spot.save()
+        # Clean up Cloudinary-hosted images on hard delete; skip hardcoded external URLs.
+        cloudinary_public_ids = [
+            pid.strip()
+            for pid in spot.images.values_list("public_id", flat=True)
+            if (pid or "").strip() and not is_external_image_ref(pid)
+        ]
+
+        spot.delete()
+
+        for public_id in cloudinary_public_ids:
+            cloudinary.uploader.destroy(public_id)
 
         return Response(
             {"message": "Travel spot deleted successfully"},
