@@ -62,6 +62,8 @@ class PublicHomeService:
             spot_ids = [s.id for s in top_spots]
             images_by_spot = {}
             if spot_ids:
+                from system_settings.services.settings_service import SystemSettingsService
+                bucket_path = SystemSettingsService.get_common_bucket_path()
                 for img in (
                     SpotImage.objects.filter(
                         travelspot_id__in=spot_ids,
@@ -73,7 +75,7 @@ class PublicHomeService:
                     if img.travelspot_id not in images_by_spot:
                         images_by_spot[img.travelspot_id] = {
                             "spotimage_id": img.spotimage_id,
-                            "image": img.get_image_url(),
+                            "image": img.get_image_url(bucket_path=bucket_path),
                             "caption": img.caption,
                         }
 

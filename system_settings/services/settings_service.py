@@ -3,16 +3,72 @@ Business logic for GlobalSystemSetting and dynamic SystemSettingItem CRUD.
 """
 
 import json
+import os
+import sys
 from typing import Any
 
+from django.core.cache import cache
 from rest_framework.exceptions import ValidationError
 
 from system_settings.encryption import is_masked_placeholder
 from system_settings.models import GlobalSystemSetting, SystemSettingItem
 
+BUCKET_PATH_CACHE_KEY = "system_settings:common_bucket_path"
+BUCKET_PATH_CACHE_TTL = 10
+BUCKET_ITEM_KEYS = ("common_bucket_path", "bucket_path")
+
 
 class SystemSettingsService:
     """Service layer for platform-wide configuration and dynamic setting items."""
+
+    @staticmethod
+    def clear_bucket_path_cache() -> None:
+        cache.delete(BUCKET_PATH_CACHE_KEY)
+
+    @staticmethod
+    def get_common_bucket_path(use_cache: bool = True) -> str:
+        """
+        Resolve the common bucket base URL cleanly from:
+        1. GlobalSystemSetting.common_bucket_path
+        2. Active SystemSettingItem ('common_bucket_path' or 'bucket_path')
+        3. Optional BUCKET_PATH environment variable fallback
+        """
+        can_cache = use_cache and ("test" not in sys.argv)
+        if can_cache:
+            cached = cache.get(BUCKET_PATH_CACHE_KEY)
+            if cached is not None:
+                return cached
+
+        resolved = ""
+        try:
+            db_val = (
+                GlobalSystemSetting.objects.order_by("id")
+                .values_list("common_bucket_path", flat=True)
+                .first()
+            )
+            if db_val and str(db_val).strip():
+                resolved = str(db_val).strip().rstrip("/")
+            else:
+                for item_key in BUCKET_ITEM_KEYS:
+                    item = SystemSettingItem.objects.filter(
+                        key=item_key,
+                        is_active=True,
+                        is_secret=False,
+                    ).first()
+                    if item and (item.value or "").strip():
+                        resolved = item.value.strip().rstrip("/")
+                        break
+        except Exception:
+            # Allow offline management commands/initial boot before system_settings tables migrate
+            resolved = ""
+
+        if not resolved:
+            resolved = (os.environ.get("BUCKET_PATH") or "").strip().rstrip("/")
+
+        if can_cache:
+            cache.set(BUCKET_PATH_CACHE_KEY, resolved, BUCKET_PATH_CACHE_TTL)
+
+        return resolved
 
     @staticmethod
     def get_global_config() -> GlobalSystemSetting:

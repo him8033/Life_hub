@@ -1,7 +1,11 @@
 import re
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import URLValidator
 from rest_framework import serializers
 
 from system_settings.models import DatabaseBackupLog, GlobalSystemSetting, SystemSettingItem
+
+_BUCKET_URL_VALIDATOR = URLValidator(schemes=["http", "https"])
 
 
 def _normalize_table_list(value) -> list[str]:
@@ -48,6 +52,7 @@ class GlobalSystemSettingSerializer(serializers.ModelSerializer):
             "excluded_tables",
             "backup_notify_email",
             "backup_status_poll_interval_seconds",
+            "common_bucket_path",
             "updated_by_email",
             "created_at",
             "updated_at",
@@ -85,6 +90,18 @@ class GlobalSystemSettingSerializer(serializers.ModelSerializer):
                 "Status polling interval must be between 3 and 300 seconds."
             )
         return value
+
+    def validate_common_bucket_path(self, value):
+        clean = (value or "").strip().rstrip("/")
+        if not clean:
+            return ""
+        try:
+            _BUCKET_URL_VALIDATOR(clean)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError("Enter a valid http:// or https:// bucket URL.") from exc
+        if len(clean) > 500:
+            raise serializers.ValidationError("Common bucket path must be 500 characters or fewer.")
+        return clean
 
 
 class SystemSettingItemListSerializer(serializers.ModelSerializer):

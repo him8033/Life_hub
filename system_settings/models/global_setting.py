@@ -66,6 +66,14 @@ class GlobalSystemSetting(models.Model):
         help_text="Polling interval (in seconds) for checking background database restore/clone job status",
     )
 
+    # Media & Storage Path Variables
+    common_bucket_path = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Common base bucket or CDN URL substituted when image URLs use the $bucket_path variable",
+    )
+
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -89,6 +97,8 @@ class GlobalSystemSetting(models.Model):
                     self.systemsetting_id = candidate
                     break
         super().save(*args, **kwargs)
+        from system_settings.services.settings_service import SystemSettingsService
+        SystemSettingsService.clear_bucket_path_cache()
 
     @classmethod
     def get_solo(cls) -> "GlobalSystemSetting":

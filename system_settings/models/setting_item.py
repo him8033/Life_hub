@@ -93,6 +93,17 @@ class SystemSettingItem(models.Model):
         if self.is_secret and self.value:
             self.value = encrypt_secret_value(self.value)
         super().save(*args, **kwargs)
+        if self.key in ("common_bucket_path", "bucket_path"):
+            from system_settings.services.settings_service import SystemSettingsService
+            SystemSettingsService.clear_bucket_path_cache()
+
+    def delete(self, *args, **kwargs):
+        should_clear = self.key in ("common_bucket_path", "bucket_path")
+        result = super().delete(*args, **kwargs)
+        if should_clear:
+            from system_settings.services.settings_service import SystemSettingsService
+            SystemSettingsService.clear_bucket_path_cache()
+        return result
 
     def get_raw_value(self) -> str:
         """Returns raw string value (decrypted if secret)."""

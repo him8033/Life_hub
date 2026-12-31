@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from system_settings.services.settings_service import SystemSettingsService
 from travelhub.models import TravelSpot, SpotCategory
 from travelhub.serializers.spot_category_read import SpotCategoryReadSerializer
 
@@ -91,6 +92,11 @@ class TravelSpotSerializer(serializers.ModelSerializer):
 
     primary_image = serializers.SerializerMethodField(read_only=True)
 
+    def _get_bucket_path(self) -> str:
+        if not hasattr(self, "_bucket_path_cache"):
+            self._bucket_path_cache = SystemSettingsService.get_common_bucket_path()
+        return self._bucket_path_cache
+
     def get_primary_image(self, obj):
         if hasattr(obj, "_prefetched_objects_cache") and "images" in obj._prefetched_objects_cache:
             candidates = [
@@ -116,7 +122,7 @@ class TravelSpotSerializer(serializers.ModelSerializer):
 
         return {
             "spotimage_id": image.spotimage_id,
-            "image": image.get_image_url(),
+            "image": image.get_image_url(bucket_path=self._get_bucket_path()),
             "caption": image.caption,
         }
 

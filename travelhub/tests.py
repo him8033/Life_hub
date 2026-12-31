@@ -765,4 +765,93 @@ class TravelSpotDefaultCloudinaryImageTests(TestCase):
         self.assertEqual(TravelSpotView.objects.filter(travelspot_id=spot.id).count(), 0)
         mock_destroy.assert_called_once_with("travelhub/spots/hard_delete_cld_1")
 
+    def test_bucket_path_variable_urls_resolve_dynamically_from_system_settings(self):
+        import json
+        from unittest.mock import patch
+        from public.services.home_summary_service import PublicHomeService
+        from system_settings.models import GlobalSystemSetting
+        from travelhub.models import TravelSpot
+        from travelhub.models.spot_image import SpotImage
+        from travelhub.serializers.nearby_spot import NearbySpotSerializer
+        from travelhub.serializers.spot_image import SpotImageSerializer
+        from travelhub.serializers.travel_spot import TravelSpotSerializer
+
+        cfg = GlobalSystemSetting.get_solo()
+        cfg.common_bucket_path = "https://supabase-a.example.co/storage/v1/object/public/LifeHub"
+        cfg.save()
+
+        spot_var = TravelSpot.objects.create(
+            name="Bucket Variable Spot",
+            slug="bucket-var-spot-test",
+            is_active=True,
+            completion_status="details",
+            view_count=999998,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+
+        # Validation rejects traversal, missing relative path, or non-token prefixes
+        with patch("cloudinary.uploader.upload") as mock_upload:
+            res_bad_empty = self.client.post(
+                f"/api/v1/admin/travel-spots/{spot_var.travelspot_id}/images/",
+                {"image_url": "$bucket_path/"},
+                format="json",
+            )
+            self.assertEqual(res_bad_empty.status_code, 400)
+
+            res_bad_trav = self.client.post(
+                f"/api/v1/admin/travel-spots/{spot_var.travelspot_id}/images/",
+                {"image_url": "$bucket_path/../secrets.jpg"},
+                format="json",
+            )
+            self.assertEqual(res_bad_trav.status_code, 400)
+
+            res_create = self.client.post(
+                f"/api/v1/admin/travel-spots/{spot_var.travelspot_id}/images/",
+                {
+                    "image_url": "${bucket_path}///travelhub/spots/sample_1.jpg",
+                    "caption": "Bucket variable photo",
+                },
+                format="json",
+            )
+            mock_upload.assert_not_called()
+
+        self.assertEqual(res_create.status_code, 201, res_create.content.decode("utf-8"))
+        created = json.loads(res_create.content.decode("utf-8"))["data"]
+        self.assertEqual(created["image"], "$bucket_path/travelhub/spots/sample_1.jpg")
+        expected_a = "https://supabase-a.example.co/storage/v1/object/public/LifeHub/travelhub/spots/sample_1.jpg"
+        self.assertEqual(created["image_url"], expected_a)
+
+        # Updating common_bucket_path in System Settings dynamically updates all serializers & PublicHomeService
+        cfg.common_bucket_path = "https://cdn-b.example.com/media/"
+        cfg.save()
+
+        expected_b = "https://cdn-b.example.com/media/travelhub/spots/sample_1.jpg"
+        img_obj = SpotImage.objects.get(spotimage_id=created["spotimage_id"])
+        self.assertEqual(img_obj.get_image_url(), expected_b)
+        self.assertEqual(SpotImageSerializer(img_obj).data["image_url"], expected_b)
+        self.assertEqual(TravelSpotSerializer(spot_var).data["primary_image"]["image"], expected_b)
+        setattr(spot_var, "distance_km", 2.4)
+        self.assertEqual(NearbySpotSerializer(spot_var).data["primary_image"], expected_b)
+
+        summary = PublicHomeService.get_home_summary()
+        matched = [item for item in summary["featured_spots"] if item["travelspot_id"] == spot_var.travelspot_id]
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["primary_image"]["image"], expected_b)
+
+        # Replace with a $bucket_path value and hard delete spot: never calls Cloudinary destroy
+        with patch("cloudinary.uploader.destroy") as mock_destroy:
+            res_replace = self.client.put(
+                f"/api/v1/admin/travel-spots/images/{created['spotimage_id']}/replace/",
+                {"image_url": "$bucket_path/travelhub/spots/sample_2.webp"},
+                format="json",
+            )
+            self.assertEqual(res_replace.status_code, 200)
+            img_obj.refresh_from_db()
+            self.assertEqual(img_obj.get_image_url(), "https://cdn-b.example.com/media/travelhub/spots/sample_2.webp")
+
+            res_spot_delete = self.client.delete(f"/api/v1/admin/travel-spots/{spot_var.travelspot_id}/")
+            self.assertEqual(res_spot_delete.status_code, 204)
+            mock_destroy.assert_not_called()
+
 

@@ -615,3 +615,56 @@ class SystemSettingsAndBackupTests(TestCase):
         res_logs_p2 = self.client.get("/api/v1/settings/database/backups/?page=2&page_size=2")
         self.assertEqual(res_logs_p2.status_code, 200)
         self.assertEqual(len(res_logs_p2.data["data"]["results"]), 1)
+
+    def test_common_bucket_path_validation_priority_and_env_fallback(self):
+        from system_settings.services import SystemSettingsService
+
+        self.client.force_authenticate(user=self.admin)
+
+        # Reject non-HTTP(S) schemes cleanly
+        res_bad = self.client.put(
+            "/api/v1/settings/config/",
+            {"common_bucket_path": "ftp://invalid-bucket.example.com/root"},
+            format="json",
+        )
+        self.assertEqual(res_bad.status_code, 400)
+
+        # Trailing slashes normalized when storing in GlobalSystemSetting
+        res_put = self.client.put(
+            "/api/v1/settings/config/",
+            {"common_bucket_path": "https://cdn.example.com/LifeHub///"},
+            format="json",
+        )
+        self.assertEqual(res_put.status_code, 200)
+        self.assertEqual(res_put.data["data"]["common_bucket_path"], "https://cdn.example.com/LifeHub")
+        self.assertEqual(
+            SystemSettingsService.get_common_bucket_path(),
+            "https://cdn.example.com/LifeHub",
+        )
+
+        # Clearing GlobalSystemSetting falls back cleanly to active SystemSettingItem then .env BUCKET_PATH
+        self.client.put("/api/v1/settings/config/", {"common_bucket_path": ""}, format="json")
+        with patch.dict(os.environ, {"BUCKET_PATH": "https://env-fallback.example.com/bucket/"}):
+            self.assertEqual(
+                SystemSettingsService.get_common_bucket_path(),
+                "https://env-fallback.example.com/bucket",
+            )
+
+            res_item = self.client.post(
+                "/api/v1/settings/items/create/",
+                {
+                    "key": "common_bucket_path",
+                    "label": "Common Bucket Path Fallback",
+                    "group": "general",
+                    "value_type": "string",
+                    "value": "https://item-fallback.example.com/assets/",
+                    "is_secret": False,
+                    "is_active": True,
+                },
+                format="json",
+            )
+            self.assertEqual(res_item.status_code, 201)
+            self.assertEqual(
+                SystemSettingsService.get_common_bucket_path(),
+                "https://item-fallback.example.com/assets",
+            )

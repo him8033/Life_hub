@@ -5,7 +5,7 @@ from system_settings.models import DatabaseBackupLog, GlobalSystemSetting, Syste
 
 @admin.register(GlobalSystemSetting)
 class GlobalSystemSettingAdmin(admin.ModelAdmin):
-    list_display = ("systemsetting_id", "site_name", "maintenance_mode", "backup_filename_prefix", "updated_at")
+    list_display = ("systemsetting_id", "site_name", "common_bucket_path", "maintenance_mode", "backup_filename_prefix", "updated_at")
     readonly_fields = ("systemsetting_id", "created_at", "updated_at")
 
 
