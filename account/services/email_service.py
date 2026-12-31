@@ -72,7 +72,12 @@ class EmailService:
             bool: True if email sent successfully, False otherwise
         """
         try:
-            from_email = from_email or os.environ.get("EMAIL_FROM")
+            from_email = (
+                from_email
+                or os.environ.get("EMAIL_FROM")
+                or getattr(settings, "DEFAULT_FROM_EMAIL", None)
+                or getattr(settings, "EMAIL_HOST_USER", None)
+            )
 
             if isinstance(to_email, str):
                 to_list = [to_email]

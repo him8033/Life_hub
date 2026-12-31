@@ -37,6 +37,9 @@ urlpatterns = [
 
     # Multi-Cloud Storage Hub Routes
     path('api/v1/storage/', include('storage.urls')),
+
+    # System Settings & Database Backup Routes
+    path('api/v1/settings/', include('system_settings.urls')),
     # path('api/v1/', include('portfoliohub.urls.profile_snapshot')),
     # path('api/v1/', include('portfoliohub.urls.profile_basic_info')),
 ]

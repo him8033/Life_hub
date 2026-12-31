@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     "public",
     "dashboard",
     "storage",
+    "system_settings",
 ]
 
 MIDDLEWARE = [
@@ -116,6 +117,8 @@ else:
             "PORT": os.environ.get("DB_PORT"),
         }
     }
+
+DATABASE_ROUTERS = ["system_settings.db_router.TargetMigrationRouter"]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
