@@ -1,24 +1,49 @@
 # travelhub/serializers/spot_image.py
 
+from pathlib import PurePosixPath
 import cloudinary.uploader
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import URLValidator
 from rest_framework import serializers
 
-from travelhub.models.spot_image import SpotImage, is_external_image_ref
+from system_settings.services.settings_service import SystemSettingsService
+from travelhub.models.spot_image import (
+    BUCKET_PATH_TOKENS,
+    SpotImage,
+    extract_bucket_relative_path,
+    is_external_image_ref,
+)
 
 _EXTERNAL_IMAGE_URL_VALIDATOR = URLValidator(schemes=["http", "https"])
 
 
 def _validate_external_image_url(value: str) -> str:
-    """Validate manual HTTP(S) image URLs against scheme and Postgres VARCHAR(255) limit."""
+    """Validate manual HTTP(S) URLs or '$bucket_path/<relative-path>' template references."""
     cleaned = (value or "").strip()
     if not cleaned:
         return ""
+    if any(ch.isspace() for ch in cleaned):
+        raise serializers.ValidationError("Image URL cannot contain spaces.")
+
+    if cleaned.startswith(BUCKET_PATH_TOKENS):
+        rel_path = extract_bucket_relative_path(cleaned)
+        if not rel_path:
+            raise serializers.ValidationError(
+                "Use '$bucket_path/<relative-path>' (for example: $bucket_path/travelhub/spots/1.jpg)."
+            )
+        if ".." in PurePosixPath(rel_path).parts:
+            raise serializers.ValidationError("Relative path cannot contain '..' traversal segments.")
+        normalized = f"$bucket_path/{rel_path}"
+        if len(normalized) > 255:
+            raise serializers.ValidationError("Image URL must be 255 characters or fewer.")
+        return normalized
+
     try:
         _EXTERNAL_IMAGE_URL_VALIDATOR(cleaned)
     except DjangoValidationError as exc:
-        raise serializers.ValidationError("Enter a valid http:// or https:// image URL.") from exc
+        raise serializers.ValidationError(
+            "Enter a valid http(s):// image URL or $bucket_path/<relative-path> reference."
+        ) from exc
     if len(cleaned) > 255:
         raise serializers.ValidationError("Image URL must be 255 characters or fewer.")
     return cleaned
@@ -51,8 +76,13 @@ class SpotImageSerializer(serializers.ModelSerializer):
             "image": {"required": False, "allow_null": True},
         }
 
+    def _get_bucket_path(self) -> str:
+        if not hasattr(self, "_bucket_path_cache"):
+            self._bucket_path_cache = SystemSettingsService.get_common_bucket_path()
+        return self._bucket_path_cache
+
     def get_image_url(self, obj):
-        return obj.get_image_url()
+        return obj.get_image_url(bucket_path=self._get_bucket_path())
 
     def to_internal_value(self, data):
         external_url = ""

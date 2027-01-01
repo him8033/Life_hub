@@ -9,11 +9,50 @@ from life_hub.utils import generate_ulid_with_prefix
 from travelhub.models import TravelSpot
 
 
+BUCKET_PATH_TOKENS = ("$bucket_path", "${bucket_path}")
+
+
+def extract_bucket_relative_path(value) -> str | None:
+    """
+    Extract normalized relative path after '$bucket_path/' or '${bucket_path}/'.
+    Returns None when value does not use a bucket_path template prefix.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    for token in BUCKET_PATH_TOKENS:
+        if cleaned == token or cleaned.startswith(f"{token}/"):
+            return cleaned[len(token):].lstrip("/")
+    return None
+
+
+def is_bucket_var_image_ref(value) -> bool:
+    """Return True when value starts with '$bucket_path' or '${bucket_path}' token."""
+    return extract_bucket_relative_path(value) is not None
+
+
 def is_external_image_ref(value) -> bool:
-    """Return True when value is a direct HTTP(S) URL or root-relative image path."""
+    """Return True when value is an HTTP(S) URL, root-relative path, or $bucket_path template."""
     if not isinstance(value, str):
         return False
-    return value.strip().startswith(("http://", "https://", "/"))
+    cleaned = value.strip()
+    return cleaned.startswith(("http://", "https://", "/")) or is_bucket_var_image_ref(cleaned)
+
+
+def resolve_bucket_image_url(value: str, bucket_path: str | None = None) -> str:
+    """Replace $bucket_path / ${bucket_path} prefix with common_bucket_path from System Settings."""
+    rel_path = extract_bucket_relative_path(value)
+    if not rel_path:
+        return ""
+
+    if bucket_path is None:
+        from system_settings.services.settings_service import SystemSettingsService
+        bucket_path = SystemSettingsService.get_common_bucket_path()
+
+    base = (bucket_path or "").strip().rstrip("/")
+    if not base:
+        return ""
+    return f"{base}/{rel_path}"
 
 
 class ExternalImageValue(str):
@@ -146,13 +185,17 @@ class SpotImage(models.Model):
             return raw
         return str(val).strip()
 
-    def get_image_url(self) -> str:
-        """Resolve direct URL for manually added hardcoded URLs, or Cloudinary delivery URL otherwise."""
+    def get_image_url(self, bucket_path: str | None = None) -> str:
+        """Resolve $bucket_path template URLs, hardcoded direct URLs, or Cloudinary delivery URLs."""
         raw_image = self._extract_raw_image_ref()
+        if is_bucket_var_image_ref(raw_image):
+            return resolve_bucket_image_url(raw_image, bucket_path=bucket_path)
         if is_external_image_ref(raw_image):
             return raw_image
 
         raw_public_id = (self.public_id or "").strip()
+        if is_bucket_var_image_ref(raw_public_id):
+            return resolve_bucket_image_url(raw_public_id, bucket_path=bucket_path)
         if is_external_image_ref(raw_public_id):
             return raw_public_id
 
