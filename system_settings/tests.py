@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
@@ -668,3 +668,548 @@ class SystemSettingsAndBackupTests(TestCase):
                 SystemSettingsService.get_common_bucket_path(),
                 "https://item-fallback.example.com/assets",
             )
+
+    def test_public_site_bootstrap_theme_snapshot_and_revalidation(self):
+        from travelhub.models import SpotCategory, TravelSpot
+
+        cat = SpotCategory.objects.create(
+            name="Coastal Beach",
+            slug="coastal-beach",
+            is_active=True,
+        )
+        spot = TravelSpot.objects.create(
+            name="Radhanagar Beach",
+            slug="radhanagar-beach",
+            short_description="Turquoise beach on Havelock Island",
+            view_count=88,
+            is_active=True,
+        )
+        spot.categories.add(cat)
+
+        # Public endpoint works unauthenticated and populates stored home_summary snapshot
+        anon_client = APIClient()
+        res_boot = anon_client.get("/api/v1/public/site-bootstrap/")
+        self.assertEqual(res_boot.status_code, 200)
+        boot_data = res_boot.data["data"]
+        self.assertEqual(boot_data["schema_version"], 1)
+        self.assertEqual(boot_data["home_summary"]["featured_spots"][0]["slug"], "radhanagar-beach")
+        self.assertIsNotNone(boot_data["snapshot_updated_at"])
+
+        # Reject unreadable white-on-white contrast & invalid CSS colors & invalid fonts & secret+public combinations
+        self.client.force_authenticate(user=self.admin)
+        res_bad_contrast = self.client.put(
+            "/api/v1/settings/config/",
+            {"theme_config": {"light": {"background": "#f9fafb", "foreground": "#ffffff"}}},
+            format="json",
+        )
+        self.assertEqual(res_bad_contrast.status_code, 400)
+
+        res_bad_color = self.client.put(
+            "/api/v1/settings/config/",
+            {"theme_config": {"light": {"primary": "red;background:url(evil)"}}},
+            format="json",
+        )
+        self.assertEqual(res_bad_color.status_code, 400)
+
+        res_bad_font = self.client.put(
+            "/api/v1/settings/config/",
+            {"font_key": "comic_sans_evil"},
+            format="json",
+        )
+        self.assertEqual(res_bad_font.status_code, 400)
+
+        res_bad_secret_pub = self.client.post(
+            "/api/v1/settings/items/create/",
+            {
+                "key": "secret_leak_attempt",
+                "label": "Leak Attempt",
+                "group": "security",
+                "value_type": "string",
+                "value": "topsecret",
+                "is_secret": True,
+                "is_public": True,
+            },
+            format="json",
+        )
+        self.assertEqual(res_bad_secret_pub.status_code, 400)
+
+        # Add a valid public dynamic variable and verify webhook + bootstrap inclusion
+        with patch("system_settings.services.settings_service.requests.post") as mock_post, override_settings(
+            FRONTEND_REVALIDATE_URL="http://127.0.0.1:3000/api/revalidate-settings",
+            FRONTEND_REVALIDATE_SECRET="test-webhook-secret",
+        ):
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.text = '{"revalidated":true}'
+            mock_post.return_value = mock_resp
+
+            res_pub_item = self.client.post(
+                "/api/v1/settings/items/create/",
+                {
+                    "key": "promo_banner_text",
+                    "label": "Promo Banner Text",
+                    "group": "public",
+                    "value_type": "string",
+                    "value": "Explore 1,385+ Indian spots",
+                    "is_public": True,
+                    "is_active": True,
+                },
+                format="json",
+            )
+            self.assertEqual(res_pub_item.status_code, 201)
+            self.assertTrue(res_pub_item.data["data"]["is_public"])
+
+            # Update branding, theme, and bucket path -> stores fresh home_summary & triggers webhook
+            res_update = self.client.put(
+                "/api/v1/settings/config/",
+                {
+                    "site_name": "LifeHub Atlas",
+                    "common_bucket_path": "https://cdn.example.com/lifehub",
+                    "logo_url": "$bucket_path/branding/logo-light.png",
+                    "favicon_url": "$bucket_path/branding/favicon.png",
+                    "font_key": "inter",
+                    "editorial_font_key": "playfair_display",
+                    "theme_config": {
+                        "radius": "0.5rem",
+                        "light": {"primary": "#0ea5e9", "secondary": "#6366f1"},
+                        "dark": {"primary": "#38bdf8", "secondary": "#818cf8"},
+                    },
+                },
+                format="json",
+            )
+            self.assertEqual(res_update.status_code, 200)
+            self.assertTrue(res_update.data["data"]["public_revalidation"]["ok"])
+            self.assertGreaterEqual(mock_post.call_count, 2)
+            self.assertEqual(
+                mock_post.call_args.kwargs["headers"]["x-revalidate-secret"],
+                "test-webhook-secret",
+            )
+
+            # Create a second spot, then call manual refresh endpoint
+            TravelSpot.objects.create(
+                name="Hampi Ruins",
+                slug="hampi-ruins",
+                short_description="Ancient Vijayanagara ruins",
+                view_count=150,
+                is_active=True,
+            )
+            res_refresh = self.client.post(
+                "/api/v1/settings/public-cache/refresh/",
+                {"mode": "immediate"},
+                format="json",
+            )
+            self.assertEqual(res_refresh.status_code, 200)
+            refreshed_boot = res_refresh.data["data"]["public_bootstrap"]
+            self.assertEqual(
+                refreshed_boot["home_summary"]["featured_spots"][0]["slug"],
+                "hampi-ruins",
+            )
+            self.assertEqual(
+                refreshed_boot["site"]["logo_url"],
+                "https://cdn.example.com/lifehub/branding/logo-light.png",
+            )
+            self.assertEqual(refreshed_boot["theme"]["font_key"], "inter")
+            self.assertEqual(refreshed_boot["theme"]["light"]["primary"], "#0ea5e9")
+            self.assertEqual(
+                refreshed_boot["public_variables"]["promo_banner_text"],
+                "Explore 1,385+ Indian spots",
+            )
+
+        # Subsequent anonymous bootstrap call returns updated snapshot & variables with zero auth
+        res_boot_after = anon_client.get("/api/v1/public/site-bootstrap/")
+        self.assertEqual(res_boot_after.status_code, 200)
+        self.assertEqual(res_boot_after.data["data"]["site"]["name"], "LifeHub Atlas")
+        self.assertEqual(
+            res_boot_after.data["data"]["home_summary"]["featured_spots"][0]["slug"],
+            "hampi-ruins",
+        )
+        self.assertEqual(
+            res_boot_after.data["data"]["public_variables"]["promo_banner_text"],
+            "Explore 1,385+ Indian spots",
+        )
+
+    def test_project_variables_bulk_api_validation_and_og_resolution(self):
+        self.client.force_authenticate(user=self.regular_user)
+        res_forbidden = self.client.get("/api/v1/settings/project-variables/")
+        self.assertEqual(res_forbidden.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin)
+        res_get = self.client.get("/api/v1/settings/project-variables/")
+        self.assertEqual(res_get.status_code, 200)
+        initial_vars = res_get.data["data"]["variables"]
+        self.assertIn("meta_title", initial_vars)
+        self.assertIn("og_image_url", initial_vars)
+        self.assertIn("social_github_url", initial_vars)
+        self.assertIn("contact_phone", initial_vars)
+
+        # Reject unsafe social URL scheme and invalid GA id
+        res_bad_url = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"social_github_url": "javascript:alert(1)"}},
+            format="json",
+        )
+        self.assertEqual(res_bad_url.status_code, 400)
+
+        res_bad_ga = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"google_analytics_id": "invalid id!"}},
+            format="json",
+        )
+        self.assertEqual(res_bad_ga.status_code, 400)
+
+        # Atomic bulk update of branding + SEO/OG + social + contact
+        with patch("system_settings.services.settings_service.requests.post") as mock_post, override_settings(
+            FRONTEND_REVALIDATE_URL="http://127.0.0.1:3000/api/revalidate-settings",
+            FRONTEND_REVALIDATE_SECRET="test-pv-secret",
+        ):
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.text = '{"revalidated":true}'
+            mock_post.return_value = mock_resp
+
+            res_put = self.client.put(
+                "/api/v1/settings/project-variables/",
+                {
+                    "site_name": "LifeHub India",
+                    "common_bucket_path": "https://cdn.example.com/lifehub",
+                    "variables": {
+                        "meta_title": "LifeHub India — Travel & Careers",
+                        "og_image_url": "$bucket_path/branding/og-cover.jpg",
+                        "canonical_base_url": "https://lifehub-teal.vercel.app/",
+                        "robots_index": False,
+                        "social_github_url": "https://github.com/lifehub-org",
+                        "contact_phone": "+91 98111 22334",
+                        "copyright_text": "© {year} {site_name} Pvt Ltd",
+                        "google_analytics_id": "G-ABC1234567",
+                        "theme_color": "#0ea5e9",
+                    },
+                },
+                format="json",
+            )
+            self.assertEqual(res_put.status_code, 200)
+            self.assertTrue(res_put.data["data"]["public_revalidation"]["ok"])
+            boot = res_put.data["data"]["public_bootstrap"]
+            self.assertEqual(boot["site"]["name"], "LifeHub India")
+            self.assertEqual(
+                boot["public_variables"]["og_image_url"],
+                "https://cdn.example.com/lifehub/branding/og-cover.jpg",
+            )
+            self.assertEqual(
+                boot["public_variables"]["canonical_base_url"],
+                "https://lifehub-teal.vercel.app",
+            )
+            self.assertFalse(boot["public_variables"]["robots_index"])
+            self.assertEqual(
+                boot["public_variables"]["social_github_url"],
+                "https://github.com/lifehub-org",
+            )
+            self.assertEqual(boot["public_variables"]["theme_color"], "#0ea5e9")
+
+    def test_settings_asset_upload_validation_and_cloudinary_mock(self):
+        from PIL import Image
+
+        # Regular user denied
+        self.client.force_authenticate(user=self.regular_user)
+        buf = io.BytesIO()
+        Image.new("RGBA", (64, 64), (102, 126, 234, 255)).save(buf, format="PNG")
+        valid_png = SimpleUploadedFile("logo.png", buf.getvalue(), content_type="image/png")
+        res_403 = self.client.post(
+            "/api/v1/settings/assets/upload/",
+            {"asset_type": "logo", "file": valid_png},
+            format="multipart",
+        )
+        self.assertEqual(res_403.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin)
+
+        # Invalid asset_type rejected
+        valid_png.seek(0)
+        res_bad_type = self.client.post(
+            "/api/v1/settings/assets/upload/",
+            {"asset_type": "unknown", "file": valid_png},
+            format="multipart",
+        )
+        self.assertEqual(res_bad_type.status_code, 400)
+
+        # Double extension rejected
+        bad_double = SimpleUploadedFile("evil.php.png", buf.getvalue(), content_type="image/png")
+        res_double = self.client.post(
+            "/api/v1/settings/assets/upload/",
+            {"asset_type": "logo", "file": bad_double},
+            format="multipart",
+        )
+        self.assertEqual(res_double.status_code, 400)
+
+        # Unsafe SVG rejected
+        unsafe_svg = SimpleUploadedFile(
+            "bad.svg",
+            b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+            content_type="image/svg+xml",
+        )
+        res_svg = self.client.post(
+            "/api/v1/settings/assets/upload/",
+            {"asset_type": "logo", "file": unsafe_svg},
+            format="multipart",
+        )
+        self.assertEqual(res_svg.status_code, 400)
+
+        # Valid PNG upload succeeds via mocked Cloudinary
+        valid_png.seek(0)
+        with patch("system_settings.views.settings_views.cloudinary.uploader.upload") as mock_upload:
+            mock_upload.return_value = {
+                "secure_url": "https://res.cloudinary.com/demo/image/upload/v1/lifehub/branding/logo/logo123.png",
+                "public_id": "lifehub/branding/logo/logo123",
+                "width": 64,
+                "height": 64,
+                "format": "png",
+            }
+            res_ok = self.client.post(
+                "/api/v1/settings/assets/upload/",
+                {"asset_type": "logo", "file": valid_png},
+                format="multipart",
+            )
+        self.assertEqual(res_ok.status_code, 201)
+        self.assertEqual(
+            res_ok.data["data"]["url"],
+            "https://res.cloudinary.com/demo/image/upload/v1/lifehub/branding/logo/logo123.png",
+        )
+        self.assertEqual(mock_upload.call_args.kwargs["folder"], "lifehub/branding/logo")
+
+    def test_project_variables_single_call_multipart_upload_and_save(self):
+        from PIL import Image
+
+        self.client.force_authenticate(user=self.admin)
+
+        logo_buf = io.BytesIO()
+        Image.new("RGBA", (120, 40), (102, 126, 234, 255)).save(logo_buf, format="PNG")
+        og_buf = io.BytesIO()
+        Image.new("RGB", (120, 63), (16, 185, 129)).save(og_buf, format="JPEG")
+
+        logo_file = SimpleUploadedFile("brand-logo.png", logo_buf.getvalue(), content_type="image/png")
+        og_file = SimpleUploadedFile("og-banner.jpg", og_buf.getvalue(), content_type="image/jpeg")
+
+        # Invalid form field (bad contrast) MUST fail before Cloudinary upload runs
+        bad_logo = SimpleUploadedFile("brand-logo2.png", logo_buf.getvalue(), content_type="image/png")
+        with patch("system_settings.views.settings_views.cloudinary.uploader.upload") as mock_upload:
+            res_invalid = self.client.put(
+                "/api/v1/settings/project-variables/",
+                {
+                    "site_name": "Should Not Save",
+                    "theme_config": json.dumps(
+                        {"light": {"background": "#f9fafb", "foreground": "#ffffff"}}
+                    ),
+                    "logo_file": bad_logo,
+                },
+                format="multipart",
+            )
+            self.assertEqual(res_invalid.status_code, 400)
+            mock_upload.assert_not_called()
+
+        # Valid single-call multipart PUT uploads both files and saves config + variables atomically
+        with patch("system_settings.views.settings_views.cloudinary.uploader.upload") as mock_upload:
+            mock_upload.side_effect = [
+                {
+                    "secure_url": "https://res.cloudinary.com/demo/image/upload/v1/lifehub/branding/logo/l1.png",
+                    "public_id": "lifehub/branding/logo/l1",
+                },
+                {
+                    "secure_url": "https://res.cloudinary.com/demo/image/upload/v1/lifehub/branding/og_image/og1.jpg",
+                    "public_id": "lifehub/branding/og_image/og1",
+                },
+            ]
+            res_ok = self.client.put(
+                "/api/v1/settings/project-variables/",
+                {
+                    "site_name": "LifeHub SingleCall",
+                    "theme_config": json.dumps(
+                        {
+                            "radius": "0.5rem",
+                            "light": {"primary": "#0ea5e9", "foreground": "#0a0a0a"},
+                        }
+                    ),
+                    "variables": json.dumps({"meta_title": "Single Call SEO"}),
+                    "logo_file": logo_file,
+                    "og_image_file": og_file,
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertEqual(mock_upload.call_count, 2)
+        self.assertEqual(res_ok.data["data"]["config"]["site_name"], "LifeHub SingleCall")
+        self.assertEqual(
+            res_ok.data["data"]["config"]["logo_url"],
+            "https://res.cloudinary.com/demo/image/upload/v1/lifehub/branding/logo/l1.png",
+        )
+        self.assertEqual(
+            res_ok.data["data"]["variables"]["og_image_url"],
+            "https://res.cloudinary.com/demo/image/upload/v1/lifehub/branding/og_image/og1.jpg",
+        )
+        self.assertEqual(res_ok.data["data"]["variables"]["meta_title"], "Single Call SEO")
+
+    def test_notification_snackbar_project_variables(self):
+        self.client.force_authenticate(user=self.admin)
+
+        # Out-of-range duration rejected
+        res_bad_timer = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"snackbar_duration_ms": 250}},
+            format="json",
+        )
+        self.assertEqual(res_bad_timer.status_code, 400)
+
+        # Invalid position rejected
+        res_bad_pos = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"snackbar_position": "middle-nowhere"}},
+            format="json",
+        )
+        self.assertEqual(res_bad_pos.status_code, 400)
+
+        # min_width > max_width rejected
+        res_bad_width = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {
+                "variables": {
+                    "snackbar_min_width": 500,
+                    "snackbar_max_width": 380,
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(res_bad_width.status_code, 400)
+
+        # Invalid color rejected
+        res_bad_color = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"snackbar_success_color": "not-a-color"}},
+            format="json",
+        )
+        self.assertEqual(res_bad_color.status_code, 400)
+
+        # Valid save persists and surfaces typed values in public_bootstrap
+        res_ok = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {
+                "variables": {
+                    "snackbar_position": "bottom-right",
+                    "snackbar_duration_ms": 7000,
+                    "snackbar_force_global_duration": True,
+                    "snackbar_min_width": 300,
+                    "snackbar_max_width": 480,
+                    "snackbar_min_height": 68,
+                    "snackbar_border_radius": 14,
+                    "snackbar_offset_px": 20,
+                    "snackbar_show_close_button": False,
+                    "snackbar_show_countdown": False,
+                    "snackbar_show_progress_bar": True,
+                    "snackbar_show_left_strip": True,
+                    "snackbar_show_icon": True,
+                    "snackbar_pause_on_hover": True,
+                    "snackbar_bg_color": "#111827",
+                    "snackbar_text_color": "#f9fafb",
+                    "snackbar_success_color": "#10b981",
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        pub_vars = res_ok.data["data"]["public_bootstrap"]["public_variables"]
+        self.assertEqual(pub_vars["snackbar_position"], "bottom-right")
+        self.assertEqual(pub_vars["snackbar_duration_ms"], 7000)
+        self.assertTrue(pub_vars["snackbar_force_global_duration"])
+        self.assertEqual(pub_vars["snackbar_min_width"], 300)
+        self.assertEqual(pub_vars["snackbar_max_width"], 480)
+        self.assertEqual(pub_vars["snackbar_min_height"], 68)
+        self.assertFalse(pub_vars["snackbar_show_close_button"])
+        self.assertFalse(pub_vars["snackbar_show_countdown"])
+        self.assertEqual(pub_vars["snackbar_bg_color"], "#111827")
+        self.assertEqual(pub_vars["snackbar_text_color"], "#f9fafb")
+        self.assertEqual(pub_vars["snackbar_success_color"], "#10b981")
+
+        # GET returns typed integer/boolean defaults & saved values
+        res_get = self.client.get("/api/v1/settings/project-variables/")
+        self.assertEqual(res_get.status_code, 200)
+        self.assertEqual(res_get.data["data"]["variables"]["snackbar_duration_ms"], 7000)
+        self.assertFalse(res_get.data["data"]["variables"]["snackbar_show_close_button"])
+
+    def test_scheduled_notices_and_maintenance_variables(self):
+        self.client.force_authenticate(user=self.admin)
+
+        # Invalid datetime rejected
+        res_bad_dt = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"maintenance_start_at": "not-a-date"}},
+            format="json",
+        )
+        self.assertEqual(res_bad_dt.status_code, 400)
+
+        # Unsafe CTA link rejected
+        res_bad_link = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {"variables": {"offer_cta_url": "javascript:alert(1)"}},
+            format="json",
+        )
+        self.assertEqual(res_bad_link.status_code, 400)
+
+        # End <= Start rejected for every channel
+        for prefix in ("update", "offer", "announcement", "maintenance"):
+            res_bad_win = self.client.put(
+                "/api/v1/settings/project-variables/",
+                {
+                    "variables": {
+                        f"{prefix}_start_at": "2027-01-03T10:00:00Z",
+                        f"{prefix}_end_at": "2027-01-02T10:00:00Z",
+                    }
+                },
+                format="json",
+            )
+            self.assertEqual(res_bad_win.status_code, 400, f"Expected 400 for {prefix}")
+
+        # Valid save across all 4 channels + GlobalSystemSetting.maintenance_mode/message
+        res_ok = self.client.put(
+            "/api/v1/settings/project-variables/",
+            {
+                "maintenance_mode": True,
+                "maintenance_message": "Database upgrade in progress.",
+                "variables": {
+                    "maintenance_title": "Planned Upgrade",
+                    "maintenance_display_mode": "full_page",
+                    "maintenance_start_at": "2027-01-01T23:40:00Z",
+                    "maintenance_end_at": "2027-01-03T18:29:00Z",
+                    "maintenance_show_before_start": True,
+                    "maintenance_show_timer": False,
+                    "maintenance_allow_dashboard_access": True,
+                    "update_enabled": True,
+                    "update_show_timer": False,
+                    "update_title": "New Maps",
+                    "update_message": "Faster pincode search is live.",
+                    "update_cta_url": "/locations",
+                    "update_start_at": "2027-01-02T00:00:00+05:30",
+                    "update_end_at": "2027-01-10T00:00:00+05:30",
+                    "offer_enabled": True,
+                    "offer_code": "NEWYEAR27",
+                    "offer_message": "Celebrate 2027 with free resume templates.",
+                    "announcement_enabled": True,
+                    "announcement_message": "Community travel meetup announced.",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        boot = res_ok.data["data"]["public_bootstrap"]
+        self.assertTrue(boot["site"]["maintenance_mode"])
+        self.assertEqual(boot["site"]["maintenance_message"], "Database upgrade in progress.")
+        pv = boot["public_variables"]
+        self.assertEqual(pv["maintenance_display_mode"], "full_page")
+        self.assertEqual(pv["maintenance_start_at"], "2027-01-01T23:40:00Z")
+        self.assertEqual(pv["maintenance_end_at"], "2027-01-03T18:29:00Z")
+        self.assertEqual(pv["update_start_at"], "2027-01-01T18:30:00Z")
+        self.assertEqual(pv["update_cta_url"], "/locations")
+        self.assertEqual(pv["offer_code"], "NEWYEAR27")
+        self.assertTrue(pv["maintenance_show_before_start"])
+        self.assertFalse(pv["maintenance_show_timer"])
+        self.assertFalse(pv["update_show_timer"])
+        self.assertTrue(
+            res_ok.data["data"]["variables"]["offer_show_timer"]
+        )

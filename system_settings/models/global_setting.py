@@ -74,6 +74,53 @@ class GlobalSystemSetting(models.Model):
         help_text="Common base bucket or CDN URL substituted when image URLs use the $bucket_path variable",
     )
 
+    # Branding, Typography & Extensible Theme Configuration
+    logo_url = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Primary (light mode) logo URL or $bucket_path/<relative-path> reference",
+    )
+    dark_logo_url = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Optional dark mode logo URL or $bucket_path/<relative-path> reference",
+    )
+    favicon_url = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Optional site favicon URL or $bucket_path/<relative-path> reference",
+    )
+    font_key = models.CharField(
+        max_length=40,
+        default="assistant",
+        help_text="Selected curated primary sans-serif font key",
+    )
+    editorial_font_key = models.CharField(
+        max_length=40,
+        default="instrument_serif",
+        help_text="Selected curated editorial/display accent font key",
+    )
+    theme_config = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Extensible theme tokens (light/dark color palettes, radius, and future design variables)",
+    )
+
+    # Cached Public API Snapshot (served via Next.js SSR cache with zero client API calls)
+    public_home_summary_cache = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Stored snapshot of public home-summary payload refreshed on settings save or manual sync",
+    )
+    public_snapshot_updated_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when public_home_summary_cache was last refreshed",
+    )
+
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -99,6 +146,7 @@ class GlobalSystemSetting(models.Model):
         super().save(*args, **kwargs)
         from system_settings.services.settings_service import SystemSettingsService
         SystemSettingsService.clear_bucket_path_cache()
+        SystemSettingsService.clear_public_bootstrap_cache()
 
     @classmethod
     def get_solo(cls) -> "GlobalSystemSetting":

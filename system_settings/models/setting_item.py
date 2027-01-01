@@ -27,6 +27,11 @@ class SystemSettingItem(models.Model):
 
     GROUP_CHOICES = [
         ("general", "General"),
+        ("branding", "Branding & Theme"),
+        ("seo", "SEO & Meta"),
+        ("social", "Social & Footer"),
+        ("contact", "Contact Details"),
+        ("public", "Public Storefront"),
         ("database", "Database"),
         ("security", "Security"),
         ("notifications", "Notifications"),
@@ -62,6 +67,11 @@ class SystemSettingItem(models.Model):
     value = models.TextField(blank=True, default="")
     description = models.TextField(blank=True, default="")
     is_secret = models.BooleanField(default=False)
+    is_public = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Expose non-secret item inside the public site-bootstrap payload for SSR pages",
+    )
     is_active = models.BooleanField(default=True, db_index=True)
 
     updated_by = models.ForeignKey(
@@ -81,6 +91,7 @@ class SystemSettingItem(models.Model):
             models.Index(fields=["settingitem_id"]),
             models.Index(fields=["key"]),
             models.Index(fields=["group", "is_active"]),
+            models.Index(fields=["is_public", "is_active"]),
         ]
 
     def save(self, *args, **kwargs):
@@ -90,19 +101,23 @@ class SystemSettingItem(models.Model):
                 if not SystemSettingItem.objects.filter(settingitem_id=candidate).exists():
                     self.settingitem_id = candidate
                     break
+        if self.is_secret:
+            self.is_public = False
         if self.is_secret and self.value:
             self.value = encrypt_secret_value(self.value)
         super().save(*args, **kwargs)
+        from system_settings.services.settings_service import SystemSettingsService
         if self.key in ("common_bucket_path", "bucket_path"):
-            from system_settings.services.settings_service import SystemSettingsService
             SystemSettingsService.clear_bucket_path_cache()
+        SystemSettingsService.clear_public_bootstrap_cache()
 
     def delete(self, *args, **kwargs):
-        should_clear = self.key in ("common_bucket_path", "bucket_path")
+        should_clear_bucket = self.key in ("common_bucket_path", "bucket_path")
         result = super().delete(*args, **kwargs)
-        if should_clear:
-            from system_settings.services.settings_service import SystemSettingsService
+        from system_settings.services.settings_service import SystemSettingsService
+        if should_clear_bucket:
             SystemSettingsService.clear_bucket_path_cache()
+        SystemSettingsService.clear_public_bootstrap_cache()
         return result
 
     def get_raw_value(self) -> str:

@@ -9,6 +9,9 @@ from system_settings.views import (
     DatabaseRestoreTargetView,
     DatabaseTestTargetView,
     GlobalSystemSettingView,
+    ProjectVariablesView,
+    PublicCacheRefreshView,
+    SettingsAssetUploadView,
     SystemSettingItemCreateView,
     SystemSettingItemDeleteView,
     SystemSettingItemEditView,
@@ -18,6 +21,9 @@ from system_settings.views import (
 urlpatterns = [
     # Platform Settings (Singleton & Dynamic Items)
     path("config/", GlobalSystemSettingView.as_view(), name="system-settings-config"),
+    path("project-variables/", ProjectVariablesView.as_view(), name="system-settings-project-variables"),
+    path("assets/upload/", SettingsAssetUploadView.as_view(), name="system-settings-asset-upload"),
+    path("public-cache/refresh/", PublicCacheRefreshView.as_view(), name="system-settings-public-cache-refresh"),
     path("items/", SystemSettingItemListView.as_view(), name="system-settings-item-list"),
     path("items/create/", SystemSettingItemCreateView.as_view(), name="system-settings-item-create"),
     path("items/<str:settingitem_id>/edit/", SystemSettingItemEditView.as_view(), name="system-settings-item-edit"),

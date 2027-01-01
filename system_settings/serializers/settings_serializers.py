@@ -4,6 +4,12 @@ from django.core.validators import URLValidator
 from rest_framework import serializers
 
 from system_settings.models import DatabaseBackupLog, GlobalSystemSetting, SystemSettingItem
+from system_settings.services.settings_service import (
+    ALLOWED_EDITORIAL_FONT_KEYS,
+    ALLOWED_FONT_KEYS,
+    normalize_theme_config,
+    validate_asset_reference,
+)
 
 _BUCKET_URL_VALIDATOR = URLValidator(schemes=["http", "https"])
 
@@ -33,6 +39,8 @@ def _normalize_table_list(value) -> list[str]:
 
 class GlobalSystemSettingSerializer(serializers.ModelSerializer):
     updated_by_email = serializers.SerializerMethodField()
+    public_home_summary_stats = serializers.SerializerMethodField()
+    public_variables_count = serializers.SerializerMethodField()
 
     class Meta:
         model = GlobalSystemSetting
@@ -53,14 +61,42 @@ class GlobalSystemSettingSerializer(serializers.ModelSerializer):
             "backup_notify_email",
             "backup_status_poll_interval_seconds",
             "common_bucket_path",
+            "logo_url",
+            "dark_logo_url",
+            "favicon_url",
+            "font_key",
+            "editorial_font_key",
+            "theme_config",
+            "public_snapshot_updated_at",
+            "public_home_summary_stats",
+            "public_variables_count",
             "updated_by_email",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["systemsetting_id", "updated_by_email", "created_at", "updated_at"]
+        read_only_fields = [
+            "systemsetting_id",
+            "public_snapshot_updated_at",
+            "public_home_summary_stats",
+            "public_variables_count",
+            "updated_by_email",
+            "created_at",
+            "updated_at",
+        ]
 
     def get_updated_by_email(self, obj):
         return obj.updated_by.email if obj.updated_by else None
+
+    def get_public_home_summary_stats(self, obj):
+        cache_data = obj.public_home_summary_cache if isinstance(obj.public_home_summary_cache, dict) else {}
+        return cache_data.get("stats") or {}
+
+    def get_public_variables_count(self, obj):
+        return SystemSettingItem.objects.filter(
+            is_public=True,
+            is_active=True,
+            is_secret=False,
+        ).count()
 
     def validate_site_name(self, value):
         clean = (value or "").strip()
@@ -103,6 +139,34 @@ class GlobalSystemSettingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Common bucket path must be 500 characters or fewer.")
         return clean
 
+    def validate_logo_url(self, value):
+        return validate_asset_reference(value, "Logo URL")
+
+    def validate_dark_logo_url(self, value):
+        return validate_asset_reference(value, "Dark Logo URL")
+
+    def validate_favicon_url(self, value):
+        return validate_asset_reference(value, "Favicon URL")
+
+    def validate_font_key(self, value):
+        clean = (value or "assistant").strip().lower()
+        if clean not in ALLOWED_FONT_KEYS:
+            raise serializers.ValidationError(
+                f"Unsupported font '{clean}'. Allowed: {', '.join(ALLOWED_FONT_KEYS)}."
+            )
+        return clean
+
+    def validate_editorial_font_key(self, value):
+        clean = (value or "instrument_serif").strip().lower()
+        if clean not in ALLOWED_EDITORIAL_FONT_KEYS:
+            raise serializers.ValidationError(
+                f"Unsupported editorial font '{clean}'. Allowed: {', '.join(ALLOWED_EDITORIAL_FONT_KEYS)}."
+            )
+        return clean
+
+    def validate_theme_config(self, value):
+        return normalize_theme_config(value, strict=True)
+
 
 class SystemSettingItemListSerializer(serializers.ModelSerializer):
     display_value = serializers.SerializerMethodField()
@@ -121,6 +185,7 @@ class SystemSettingItemListSerializer(serializers.ModelSerializer):
             "typed_value",
             "description",
             "is_secret",
+            "is_public",
             "is_active",
             "updated_by_email",
             "created_at",
@@ -153,6 +218,7 @@ class SystemSettingItemWriteSerializer(serializers.ModelSerializer):
             "value",
             "description",
             "is_secret",
+            "is_public",
             "is_active",
         ]
 
@@ -174,6 +240,15 @@ class SystemSettingItemWriteSerializer(serializers.ModelSerializer):
         if len(clean) < 2:
             raise serializers.ValidationError("Label must be at least 2 characters.")
         return clean
+
+    def validate(self, attrs):
+        is_secret = attrs.get("is_secret", getattr(self.instance, "is_secret", False))
+        is_public = attrs.get("is_public", getattr(self.instance, "is_public", False))
+        if is_secret and is_public:
+            raise serializers.ValidationError(
+                {"is_public": ["Secret settings cannot be exposed in the public site bootstrap."]}
+            )
+        return attrs
 
 
 class DatabaseBackupLogSerializer(serializers.ModelSerializer):
@@ -226,3 +301,28 @@ class TargetDatabaseActionSerializer(serializers.Serializer):
     run_migrations = serializers.BooleanField(required=False, default=True)
     truncate_existing = serializers.BooleanField(required=False, default=True)
     exclude_sessions = serializers.BooleanField(required=False, allow_null=True, default=None)
+
+
+class ProjectVariablesUpdateSerializer(GlobalSystemSettingSerializer):
+    """Accepts branding/theme fields on GlobalSystemSetting plus bulk structured `variables`."""
+
+    variables = serializers.DictField(required=False, default=dict)
+
+    class Meta(GlobalSystemSettingSerializer.Meta):
+        fields = [
+            "site_name",
+            "site_tagline",
+            "support_email",
+            "contact_email",
+            "maintenance_mode",
+            "maintenance_message",
+            "common_bucket_path",
+            "logo_url",
+            "dark_logo_url",
+            "favicon_url",
+            "font_key",
+            "editorial_font_key",
+            "theme_config",
+            "variables",
+        ]
+        read_only_fields = []

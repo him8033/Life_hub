@@ -17,9 +17,14 @@ import sys
 import cloudinary
 import cloudinary.uploader
 import cloudinary.api
+import dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Load backend .env reliably regardless of working directory or StatReloader reloads
+# (override=False ensures host/production environment variables always take precedence).
+dotenv.load_dotenv(BASE_DIR / ".env", override=False)
 
 
 # Quick-start development settings - unsuitable for production
@@ -242,3 +247,7 @@ cloudinary.config(
     api_secret=os.getenv("CLOUDINARY_API_SECRET"),
     secure=True
 )
+
+# Optional Next.js on-demand cache revalidation webhook (comma-separated URLs allowed)
+FRONTEND_REVALIDATE_URL = os.environ.get("FRONTEND_REVALIDATE_URL", "")
+FRONTEND_REVALIDATE_SECRET = os.environ.get("FRONTEND_REVALIDATE_SECRET", "")

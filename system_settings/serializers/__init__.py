@@ -1,6 +1,7 @@
 from .settings_serializers import (
     DatabaseBackupLogSerializer,
     GlobalSystemSettingSerializer,
+    ProjectVariablesUpdateSerializer,
     SystemSettingItemListSerializer,
     SystemSettingItemWriteSerializer,
     TargetDatabaseActionSerializer,
@@ -9,6 +10,7 @@ from .settings_serializers import (
 __all__ = [
     "DatabaseBackupLogSerializer",
     "GlobalSystemSettingSerializer",
+    "ProjectVariablesUpdateSerializer",
     "SystemSettingItemListSerializer",
     "SystemSettingItemWriteSerializer",
     "TargetDatabaseActionSerializer",
